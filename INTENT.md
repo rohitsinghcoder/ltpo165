@@ -1,74 +1,49 @@
-# LTPO 165 — User Intent, Research Findings & Product Vision
+# LTPO 165 — User Intent, Research Findings & Architecture Principles
 
-This document captures the original intent, hardware/software findings, and design goals behind **LTPO 165** so any human or AI agent picking up this repo understands *why* every engineering decision was made and what to build next.
+This document records the owner's original intent, verified kernel/hardware/banking findings, and engineering principles so any contributor or AI agent understands *why* LTPO 165 is built the way it is.
 
 ---
 
 ## 1. Original User Goal
 
-The owner uses a **OnePlus 15 (`CPH2745`, ColorOS 17 / Android 17)** with a 165 Hz BOE X3 LTPO panel.
+The owner runs a **OnePlus 15 (`CPH2745`, ColorOS 17 / Android 17)** for **8–10 hours daily** and uses **Google Pay India, Axis Bank, and other UPI/banking apps**.
 
-- They previously tried **`165 Armer`** (`tryptz/Force165hz-Oneplus-15-NoRoot`), which unlocks 165 Hz across UI/apps without root.
-- **The dealbreaker with `165 Armer`:**
-  - Selecting **144 Hz** allowed LTPO to drop to **1 Hz** when static (via `165 Armer`'s idle "parking" workaround).
-  - Selecting **165 Hz** gave awesome UI fluidity, **but refused to drop to 1 Hz** when static (resting at 33 Hz on ColorOS 17 / 55 Hz on ColorOS 16, or 165 Hz on dim dark screens), draining battery unnecessarily on static screens.
-- Seeing that the **OnePlus 16** (185 Hz max) runs everyday UI at **165 Hz with 1 Hz LTPO**, the owner wanted to know:
-  1. Is the OnePlus 15's 165 Hz + 1 Hz LTPO limitation hardware or software?
-  2. Can we achieve **165 Hz UI fluidity when interacting + true 1 Hz LTPO battery saving when static** on the OnePlus 15 without root?
-  3. Can we control it cleanly with an **instant kill-switch** (master toggle + Quick Settings tile) and iterate on the UI/UX?
+- They tried `165 Armer` (`tryptz/Force165hz-Oneplus-15-NoRoot`), which let 144 Hz drop to 1 Hz (by parking to 120 Hz) but refused to drop 165 Hz to 1 Hz (resting at 33 Hz on ColorOS 17 / 55 Hz on ColorOS 16, or 165 Hz on dim dark screens).
+- Seeing the OnePlus 16 run UI at 165 Hz with 1 Hz LTPO, they wanted:
+  1. **165 Hz UI fluidity while interacting + true 1 Hz LTPO battery saving while static** on OnePlus 15 without root.
+  2. **Zero banking/UPI friction** (never triggering Google Pay India's *"Payments blocked for safety"* or Axis Bank / Play Integrity warnings).
+  3. **Maximum battery/CPU efficiency** suitable for an 8–10 hr/day daily driver with an instant Master ON/OFF + Quick Settings kill-switch.
+  4. **Clean, modern native UI** (Dark, Light, and System themes — designed by Codex on `ui/refresh` and unified onto `main`).
+  5. **Open-source (MIT) with automated CI/CD APK signing** sharing the exact same signing key locally and in GitHub Actions.
 
 ---
 
-## 2. Ground-Truth Technical Findings (Verified on Kernel + Live Device)
+## 2. Verified Ground-Truth Findings
 
-All findings were verified directly against:
-- OnePlus 15 official open-source kernel devicetree (`OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_sm8850`, panels `AD296`/`AA601` BOE X3)
-- Live dumps from the owner's `CPH2745` (`CPH2745_17.0.2.301(EX01)`, ColorOS 17 / Android 17): `/my_product/vendor/etc/multimedia_display_adfr2minfps_config.xml`, `/my_product/etc/oplus_vrr_config.json`, `/my_product/etc/refresh_rate_config.xml`
-- Live Qualcomm SDM / `oplus-adfr2minfps` hardware logs via ADB
+### Display Hardware & Kernel (OnePlus 15 BOE X3 vs OnePlus 16 BOE X4)
+- Verified from OnePlus 15's official kernel devicetree (`OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_sm8850`, panels `AD296`/`AA601`) and live `/my_product/vendor/etc/multimedia_display_adfr2minfps_config.xml`:
+  - `60 / 90 / 120 Hz` timings run at **1112.6 MHz** DSI clock and define full ADFR tables down to **`1 Hz`**.
+  - `144 / 165 Hz` timings jump to **1363.2 MHz** DSI clock and omit `oplus,adfr-min-fps-mapping-table` completely (165 Hz hard-floors at `33 Hz` above 50 nits and `165 Hz` on dark gray ≤50 nits).
+  - OnePlus 16 achieves native 1–165 Hz via upgraded BOE X4 backplane + Display P4 chip.
+- **Rootless solution verified live on ColorOS 17 (`CPH2745_17.0.2.301`):**
+  - `oplusscreenmode` `tx 13` (`requestRefreshRateWithToken(true, 7, token)`) boosts the entire display to **165 Hz** in **~22–35 ms** (even with ColorOS Display Settings on High/Auto).
+  - Releasing (`false, 0, token`) drops Qualcomm SDM / `oplus-adfr2minfps` straight to **`mMinfps = 1 Hz` in ~15–38 ms** (zero visual flicker reported by the owner).
+  - Note: Below ~50 nits (~45–50% on Android's logarithmic slider), stock ColorOS 17 intentionally clamps dark-gray screens (`mRgbInfo=1`) to 30/120 Hz (10 Hz on light UI ≤20 nits) to prevent low-nit OLED flicker.
 
-### Why Native 1 Hz *Inside* 165 Hz Mode Doesn't Exist on OnePlus 15
-- **60 / 90 / 120 Hz** timings run at **1112.6 MHz** MIPI DSI clock and define full ADFR min-FPS tables down to **`1 Hz`**.
-- **144 / 165 Hz** timings jump to a separate **1363.2 MHz** MIPI DSI clock and **omit `oplus,adfr-min-fps-mapping-table` completely**.
-- On ColorOS 17, 165 Hz (`reserve_mode=165`) hard-floors at **33 Hz (`165 ÷ 5`)** above 50 nits and locks at **165 Hz** on dark/low-gray content at ≤50 nits. Even OnePlus's native 165 Hz whitelist (WhatsApp/X/IG) cannot drop to 1 Hz inside 165 Hz mode.
-- The **OnePlus 16** achieves native 1–165 Hz UI via real hardware upgrades (BOE X4 panel with redesigned LTPO ultra-high-refresh driving circuit + Display P4 chip + triple-pass subpixel calibration), moving the game-only overdrive tier up to 185 Hz (`rateId=8`).
-
-### How **LTPO 165** Solves It Rootlessly on OnePlus 15 (ColorOS 17)
-- Instead of `requestGameRefreshRate(pkg, 7)` → `requestGameRefreshRate(pkg, 3)` (which `165 Armer` disabled for 165 Hz because `165 → 120` pinned at 120 Hz on older ColorOS 16 builds), **LTPO 165** uses:
-  - Unguarded **`oplusscreenmode` transaction 13**: `requestRefreshRateWithToken(boolean enable, int rateId, IBinder token)` (`PRIORITY_MEMC`).
-  - **On touch / scroll / window change:** `holdDisplayRate(7, token)` → boosts **entire display** (including Launcher, Notification Shade, Settings, and apps) to **165 Hz** in **~22 ms** — even while ColorOS Display Settings stays on **High / Auto** (no need to drop system settings to Standard 60 Hz!).
-  - **After configurable idle timeout (default 1.5s–2.0s):** `releaseDisplayRate(token)` → exits 165 Hz mode cleanly into stock `1–120 Hz` ADFR, hitting **true `mMinfps = 1 Hz` in ~15–38 ms** (verified live in `oplus-adfr2minfps` / `SDM` logs AND Developer Options "Show refresh rate").
-  - **Process-death safety:** `token` is linked to process death (`linkToDeath`) by `system_server`, so disabling, force-stopping, or uninstalling the app guarantees an immediate, clean return to stock ColorOS LTPO.
-- **Verified visually by the owner:** Zero noticeable flicker during `165 Hz ↔ 1 Hz` transitions at normal usage.
-- **Important OLED low-brightness note (stock ColorOS behavior, NOT an app bug):**
-  - ColorOS 17's stock `multimedia_display_adfr2minfps_config.xml` clamps dark-gray screens (`mRgbInfo=1`) at low brightness (`≤30 nits`, which sits around ~45–50% on Android's logarithmic brightness slider!) to **120 Hz** (or **30 Hz** at 30–50 nits, **10 Hz** on light UI at ≤20 nits) to prevent low-nit OLED dark-gray flicker. Above 50 nits, both light and dark UIs drop straight to **1 Hz**.
+### Banking Safety & Interaction Detection Findings (v1 → v2 Evolution)
+- **v1 (`AccessibilityService`):** Triggered Google Pay India's server-side reboot-latched *"Payments blocked for safety"* screen (`UNKNOWN_CONTROLLING`/`CAPTURING` in Play Integrity). **Permanently removed in v2.0.**
+- **Hidden `1×1` `SYSTEM_ALERT_WINDOW` overlay:** Avoided as core touch sensor because granting `SYSTEM_ALERT_WINDOW` to a running sideloaded app emits `UNKNOWN_OVERLAYS` in Play Integrity and risks `FLAG_WINDOW_IS_PARTIALLY_OBSCURED` in browsers/banking apps. Floating pill is strictly opt-in, OFF by default, and requires Usage Access so it auto-hides over all banking/UPI apps.
+- **Background `Choreographer` loop:** Empirically measured live on ColorOS 17 — delivers synthetic `120.2 Hz` / `165.6 Hz` even on completely static screens at `mMinfps = 1/30 Hz`. **Removed in v2.0.**
+- **Final v2.0 Engine:**
+  - Zero-permission **`oplus_vrr_service` (`tx 69`, `getRefreshRateInfo()`)** detects ColorOS `TouchIdle` (`renderHz <= 65 Hz`) and instant kernel touch-wakes (`60 → 120 Hz`), paired with `oplusoiface` GPU load (`tx 863`).
+  - Optional **Precision Mode** (one-time `adb shell pm grant com.ltpo165.app android.permission.DUMP`, same clean pattern as Wavelet — 0 A11y, 0 Overlay, persists with Developer Options OFF) reads `PowerManagerService.mLastUserActivityTime(excludingAttention)` via zero-allocation `dumpAsync` + `Os.poll` for exact continuous hold-and-drag and low-light touch detection.
 
 ---
 
 ## 3. Non-Negotiable Principles
 
-Any future changes (especially UI/UX redesigns) MUST preserve these core guarantees:
-1. **Zero-bloat, fast native Android app** — lightweight APK (~40–200 KB, fast local Termux build with `./build.sh` AND GitHub Actions CI). No heavy frameworks or unnecessary permissions.
-2. **Instant kill-switch** — Master ON/OFF switch prominently at the top of the app + working **Quick Settings Tile** (`LtpoTileService`). Turning OFF must immediately release the token back to stock.
-3. **Zero idle redraws** — The optional floating status pill MUST ONLY redraw when state changes (`165 Hz` ↔ `LTPO` ↔ `STOCK`). Never run a `Choreographer` loop or periodic timer when idle, or it will wake SurfaceFlinger and ruin 1 Hz LTPO.
-4. **Instant touch latency without blocking touches** — Keep the `1×1` `(0,0)` `TYPE_ACCESSIBILITY_OVERLAY` with `FLAG_WATCH_OUTSIDE_TOUCH | FLAG_NOT_TOUCH_MODAL | FLAG_NOT_FOCUSABLE` (and **WITHOUT** `FLAG_NOT_TOUCHABLE` — removing `FLAG_NOT_TOUCHABLE` is required for Android's `InputDispatcher` to deliver `ACTION_OUTSIDE`, and `(0,0)` sits outside OnePlus 15's 176px physical rounded corner so it never steals touches).
-5. **No root required** — Pure rootless userland app; works alongside stock ColorOS Display Settings.
-6. **Same signing key everywhere** — Local builds (`~/.ltpo165/ltpo165.keystore`) and GitHub Actions CI (`KEYSTORE_BASE64` secret) share the exact same signing key so updates install seamlessly via `adb install -r` without wiping user preferences or resetting Accessibility permissions.
-
----
-
-## 4. Next-Step Roadmap (Especially for UI/UX Polish Agents)
-
-The owner specifically plans to bring in UI/UX-focused agents (e.g., GPT 6.3 Astra or other CLI tools) to elevate the interface from its v1.1 functional dark prototype into a **flagship-grade OnePlus / ColorOS / Nothing-inspired utility UI**:
-
-- **UI/UX Upgrade Ideas:**
-  - Polished visual hierarchy, custom vector icons, smooth micro-interactions, refined card spacing, typography, and real Material/OnePlus-inspired switches & segmented controls.
-  - Real-time animated refresh-rate hero gauge/visualization (ONLY active while `MainActivity` is open in the foreground — never running in the background!).
-  - Customizable floating pill (position: top-center / top-left / top-right / hidden, opacity, compact dot mode vs text pill).
-  - App icons in the Excluded/Selected Apps list (loaded lazily/cached off the main thread) + category filter (Games / User Apps / System Apps).
-  - Visual Low-Brightness Guard threshold slider showing approximate nits / % alongside current live screen brightness.
-  - Onboarding sheet / step-by-step setup status (Accessibility enabled, `oplusscreenmode` reachable, Quick Settings tile tip).
-  - Optional **idle delay slider / presets** and **per-app rate overrides** (e.g., force 144 Hz for one app, 165 Hz for another, exclude another).
-- **Engine Enhancements to Consider Later:**
-  - Detect active video playback (e.g., `AudioManager` / `MediaSession` or fullscreen landscape video) to drop to LTPO faster when watching movies/YouTube.
-  - Optional continuous-drag / fling awareness so holding a finger down while slowly reading/dragging never prematurely parks before finger lift.
-  - Boot-time state sync (`BootReceiver`) if ColorOS doesn't auto-rebind the AccessibilityService immediately on reboot.
+1. **Zero Accessibility, Zero Mandatory Overlay** — banking/UPI apps must always work cleanly.
+2. **Ultra-low daily battery overhead** — 0 wakeups when screen OFF / Master OFF / `DIM_GUARD`, deadline-driven Precision boost, adaptive static backoff, zero hot-path GC churn.
+3. **Never strand 165 Hz** — `rateLock` + `destroyed` guard + `pendingRelease` retry + `token.linkToDeath`.
+4. **Zero-bloat native Android app** — fast 3-second Termux + GitHub Actions build with shared signing key.
+5. **Preserve both Dark and Light (plus System) themes** and clean native UI polish.

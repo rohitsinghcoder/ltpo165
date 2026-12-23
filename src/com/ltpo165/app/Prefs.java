@@ -3,8 +3,9 @@ package com.ltpo165.app;
 import android.content.Context;
 import android.content.SharedPreferences;
 
-import java.util.Collections;
+import java.util.Arrays;
 import java.util.HashSet;
+import java.util.Locale;
 import java.util.Set;
 
 public final class Prefs {
@@ -25,6 +26,50 @@ public final class Prefs {
     private static final String KEY_LOW_BRIGHT_LEVEL = "low_bright_level";
     private static final String KEY_ARMED_APPS = "armed_apps";
     private static final String KEY_EXCLUDED_APPS = "excluded_apps";
+
+    // Major UPI & Indian/Global banking apps — always yielded to stock LTPO with pill hidden.
+    private static final Set<String> PAYMENT_PACKAGES = new HashSet<>(Arrays.asList(
+            "com.google.android.apps.nbu.paisa.user",     // Google Pay India
+            "com.google.android.apps.walletnfcrel",       // Google Wallet
+            "com.phonepe.app",                            // PhonePe
+            "net.one97.paytm",                            // Paytm
+            "in.org.npci.upiapp",                         // BHIM
+            "com.dreamplug.androidapp",                   // CRED
+            "com.axis.mobile",                            // Axis Mobile
+            "com.axis.mobile.business",                   // Axis Business
+            "com.freecharge.android",                     // Freecharge
+            "com.snapwork.hdfc",                          // HDFC Bank
+            "com.hdfcbank.android.now",                   // HDFC Bank Now
+            "com.hdfcbank.payzapp",                       // PayZapp
+            "com.sbi.lotusintouch",                       // YONO SBI
+            "com.sbi.SBIFreedomPlus",                     // YONO Lite SBI
+            "com.sbi.upi",                                // BHIM SBI Pay
+            "com.csam.icici.bank.imobile",                // iMobile Pay
+            "com.icicibank.pockets",                      // Pockets
+            "com.msf.kbank.mobile",                       // Kotak Mobile Banking
+            "com.kotak811mobilebankingapp.insta",         // Kotak 811
+            "com.idfcfirstbank.optimus",                  // IDFC FIRST
+            "com.fss.indus",                              // IndusMobile
+            "com.indusind.indie",                         // INDIE
+            "com.bankofbaroda.mconnect",                  // bob World
+            "com.canarabank.mobility",                    // Canara ai1
+            "com.Version1",                               // PNB ONE
+            "com.fedmobile",                              // FedMobile
+            "in.irisbyyes.app",                           // IRIS by YES BANK
+            "com.rblbank.mobank",                         // RBL MoBank
+            "com.ausmallfinancebank.amb",                 // AU 0101
+            "com.scb.breezebanking.in",                   // SC Mobile India
+            "in.hsbc.hsbcindia",                          // HSBC India
+            "com.americanexpress.android.acctsvcs.in",    // Amex India
+            "money.super.payments",                       // super.money
+            "com.naviapp",                                // Navi
+            "com.mobikwik_new",                           // MobiKwik
+            "money.jupiter",                              // Jupiter
+            "com.epifi.paisa",                            // Fi Money
+            "com.onecard.app",                            // OneCard
+            "indwin.c3.shareapp",                         // slice
+            "com.bharatpe.app"                            // BharatPe
+    ));
 
     private Prefs() {}
 
@@ -71,8 +116,9 @@ public final class Prefs {
         sp(ctx).edit().putLong(KEY_IDLE_MS, ms).apply();
     }
 
+    // Off by default so SYSTEM_ALERT_WINDOW is never needed unless user explicitly opts in.
     public static boolean isShowPill(Context ctx) {
-        return sp(ctx).getBoolean(KEY_SHOW_PILL, true);
+        return sp(ctx).getBoolean(KEY_SHOW_PILL, false);
     }
 
     public static void setShowPill(Context ctx, boolean v) {
@@ -128,11 +174,22 @@ public final class Prefs {
     }
 
     public static boolean isCameraPackage(String pkg) {
-        if (pkg == null) return false;
+        if (pkg == null || pkg.isEmpty()) return false;
         return pkg.equals("com.oplus.camera")
                 || pkg.equals("com.oneplus.camera")
                 || pkg.equals("com.android.camera")
                 || pkg.equals("com.android.camera2")
                 || pkg.contains(".camera");
+    }
+
+    public static boolean isPaymentPackage(String pkg) {
+        if (pkg == null || pkg.isEmpty()) return false;
+        if (PAYMENT_PACKAGES.contains(pkg)) return true;
+        String lower = pkg.toLowerCase(Locale.ROOT);
+        return lower.contains("bank")
+                || lower.contains(".upi")
+                || lower.contains("paisa")
+                || lower.contains("payzapp")
+                || lower.contains("imobile");
     }
 }
