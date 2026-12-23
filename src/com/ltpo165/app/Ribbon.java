@@ -1,0 +1,45 @@
+package com.ltpo165.app;
+
+import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.LinearGradient;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RadialGradient;
+import android.graphics.Shader;
+import android.view.View;
+
+/** A fixed fan of curves. Rebuild only on resize, never on a timer. */
+final class Ribbon extends View {
+    private final Paint ink = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Path[] lines = new Path[48];
+    private Shader glow, strands;
+
+    Ribbon(Context context) { super(context); }
+
+    @Override protected void onSizeChanged(int w, int h, int oldW, int oldH) {
+        glow = new RadialGradient(w * .92f, h * .84f, w * .62f,
+                new int[]{0x72ed3300, 0x30a52309, 0x00202225}, null, Shader.TileMode.CLAMP);
+        strands = new LinearGradient(.25f*w, h, w, .6f*h,
+                new int[]{0x00ff4526, 0xaaff3821, 0xffff391e, 0xffffb172, 0xffff4d16},
+                new float[]{0,.32f,.63f,.86f,1}, Shader.TileMode.CLAMP);
+        for (int i=0; i<lines.length; i++) {
+            float t = i / (lines.length - 1f);
+            Path p = lines[i] = new Path();
+            p.moveTo(0, h * (.81f + t*.50f));
+            p.cubicTo(w*.37f, h*(1.03f+t*.13f), w*(.49f+t*.15f), h*(1.15f-t*.51f),
+                    w*(.69f+t*.09f), h*(.61f+t*.29f));
+            p.cubicTo(w*(.81f+t*.08f), h*(.26f+t*.86f), w*.96f, h*(.28f+t*.12f), w*1.12f, h*(.55f-t*.53f));
+        }
+    }
+
+    @Override protected void onDraw(Canvas c) {
+        ink.setStyle(Paint.Style.FILL);
+        ink.setShader(glow);
+        c.drawPaint(ink);
+        ink.setStyle(Paint.Style.STROKE);
+        ink.setShader(strands);
+        ink.setStrokeWidth(getResources().getDisplayMetrics().density * .85f);
+        for (Path p : lines) c.drawPath(p, ink);
+    }
+}
