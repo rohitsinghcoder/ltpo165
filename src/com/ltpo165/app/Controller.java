@@ -14,8 +14,6 @@ final class Controller {
         LtpoAccessibilityService.setStateListener(callback == null ? null : callback::run);
     }
 
-    static void resume(Context c) {}
-
     static boolean ready(Context c) { return LtpoAccessibilityService.getInstance() != null; }
 
     static void setup(Activity a) {

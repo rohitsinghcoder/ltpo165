@@ -37,7 +37,7 @@ public class AppsActivity extends Ui {
         list.addView(r, full());
         gap(body, 16);
         LinearLayout rules = panel();
-        toggle(rules, R.drawable.ic_game, "Hold peak in games", "Skip the idle delay in active games",
+        toggle(rules, R.drawable.ic_game, "Hold peak in games", "Keep boosting while a game is open",
                 Prefs.isNeverParkGames(this), value -> {
                     Prefs.setNeverParkGames(this, value);
                     Controller.changed(this);

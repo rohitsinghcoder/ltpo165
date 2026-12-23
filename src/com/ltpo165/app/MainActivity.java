@@ -16,9 +16,11 @@ public class MainActivity extends Ui {
     private TextView rate, status, appSummary;
     private View dot, setup;
     private Toggle master;
+    private boolean enableAfterSetup;
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        enableAfterSetup = saved != null && saved.getBoolean("enableAfterSetup");
         ImageView mark = new ImageView(this);
         mark.setImageResource(R.drawable.ic_mark);
         header.addView(mark, dp(32), dp(32));
@@ -62,6 +64,7 @@ public class MainActivity extends Ui {
         top.addView(label("Dynamic refresh", 18, palette.ink, true), weight());
         master = attachToggle(top, "Dynamic refresh", false, checked -> {
             if (checked && !Controller.ready(this)) {
+                enableAfterSetup = true;
                 master.setChecked(false);
                 Controller.setup(this);
                 return;
@@ -77,10 +80,11 @@ public class MainActivity extends Ui {
         rate = label("", 92, palette.ink, false);
         rate.setLetterSpacing(-.07f);
         rate.setSingleLine();
-        rate.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP,
-                Math.min(92, getResources().getConfiguration().screenWidthDp * .23f));
+        float width = getResources().getConfiguration().screenWidthDp;
+        rate.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, Math.min(92, width * .225f));
         figure.addView(rate, WRAP_CONTENT, WRAP_CONTENT);
         TextView units = label("Hz", 26, palette.ink, false);
+        units.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, Math.min(26, width * .065f));
         units.setPadding(dp(10), 0, 0, dp(13));
         figure.addView(units);
         box.addView(figure);
@@ -90,6 +94,8 @@ public class MainActivity extends Ui {
         line.addView(dot, dp(8), dp(8));
         status = label("", 14, palette.icon, true);
         status.setPadding(dp(9), 0, 0, 0);
+        // Wrap larger accessibility text before the wave reaches the status line.
+        status.setMaxWidth(dp((Math.min(width - 32, 540) * .51f) - 30));
         line.addView(status);
         box.addView(line);
         hero.addView(box, MATCH_PARENT, WRAP_CONTENT);
@@ -132,12 +138,21 @@ public class MainActivity extends Ui {
     @Override protected void onResume() {
         super.onResume();
         Controller.listen(this::update);
-        Controller.resume(this);
+        if (enableAfterSetup && Controller.ready(this)) {
+            Prefs.setEnabled(this, true);
+            Controller.changed(this);
+        }
+        enableAfterSetup = false;
         showRate();
         appSummary.setText(Prefs.isAllApps(this)
                 ? (Prefs.getExcludedApps(this).isEmpty() ? "All apps" : Prefs.getExcludedApps(this).size() + " excluded")
                 : Prefs.getArmedApps(this).size() + " selected");
         update();
+    }
+
+    @Override protected void onSaveInstanceState(Bundle out) {
+        out.putBoolean("enableAfterSetup", enableAfterSetup);
+        super.onSaveInstanceState(out);
     }
 
     private void showRate() {

@@ -149,7 +149,9 @@ public class PickerActivity extends Ui {
         for (ResolveInfo r : pm.queryIntentActivities(launcher, 0)) {
             if (Thread.currentThread().isInterrupted()) return;
             ApplicationInfo app = r.activityInfo.applicationInfo;
-            if (!seen.add(app.packageName) || getPackageName().equals(app.packageName)) continue;
+            if (!seen.add(app.packageName)) continue;
+            // The controller always allows its own test screen in selected-only mode.
+            if (!exclusions && getPackageName().equals(app.packageName)) continue;
             result.add(new Entry(app, pm));
         }
         result.sort(Comparator.comparing(a -> a.key));
@@ -166,6 +168,7 @@ public class PickerActivity extends Ui {
         final ImageView image = new ImageView(PickerActivity.this);
         final TextView title = label("", 16, palette.ink, true), pkg = label("", 12, palette.secondary, false);
         final CheckBox check = new CheckBox(PickerActivity.this);
+        volatile String boundPackage;
         Holder() {
             box.setPadding(dp(8), dp(11), dp(4), dp(11));
             box.addView(image, dp(40), dp(40));
@@ -188,17 +191,17 @@ public class PickerActivity extends Ui {
             title.setText(entry.label);
             pkg.setText(key);
             check.setChecked(chosen.contains(key));
-            if (key.equals(image.getTag())) return;
-            image.setTag(key);
+            if (key.equals(boundPackage)) return;
+            boundPackage = key;
             Drawable cached = icons.get(key);
             image.setImageDrawable(cached);
             if (cached != null || worker.isShutdown()) return;
             worker.execute(() -> {
-                if (!key.equals(image.getTag())) return;
+                if (!key.equals(boundPackage)) return;
                 Drawable icon = entry.info.loadIcon(getPackageManager());
                 icons.put(key, icon);
                 runOnUiThread(() -> {
-                    if (!isDestroyed() && key.equals(image.getTag())) image.setImageDrawable(icon);
+                    if (!isDestroyed() && key.equals(boundPackage)) image.setImageDrawable(icon);
                 });
             });
         }
