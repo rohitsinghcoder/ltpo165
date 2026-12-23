@@ -37,7 +37,7 @@ final class Appearance {
         divider = light ? 0x1b111119 : 0x19ffffff;
         ripple = light ? 0x17000000 : 0x24ffffff;
         icon = light ? 0xff39393f : 0xffe0dfe3;
-        hero = light ? 0xfffffaf6 : 0xff1f1f22;
+        hero = light ? 0xfffffdfa : 0xff1f1f22;
         switchOff = light ? 0xff87878f : 0xff515158;
         switchOn = light ? 0xffdc441a : 0xffff6036;
         pillBackground = light ? 0xfffffaf6 : 0xff17171a;

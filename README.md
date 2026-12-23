@@ -6,6 +6,12 @@
 
 ---
 
+![Design preview of the Dynamic refresh card in light and dark modes](docs/appearance.png)
+
+Choose **Settings → Appearance → Dark, Light or System**. Dark is the default. System follows the phone’s theme. The artwork is static so it can stay on screen while the panel idles.
+
+The large number shows your chosen peak rate. The line underneath shows whether the controller is boosting, idle or paused. Use **Motion test** to watch those states change as you swipe and stop. The exact panel frequency depends on ColorOS.
+
 ## Why LTPO 165 Exists
 
 On the OnePlus 15 (BOE X3 panel), the `165 Hz` and `144 Hz` display timings run in a higher MIPI DSI clock domain (`1363.2 MHz`) that omits `1 Hz` ADFR tables in the kernel devicetree. As a result, locking 165 Hz via per-app tools (or even OnePlus's native 165 Hz whitelist) floors at **33 Hz** (ColorOS 17) or **55 Hz** (ColorOS 16) instead of **1 Hz**.
@@ -24,7 +30,7 @@ On the OnePlus 15 (BOE X3 panel), the `165 Hz` and `144 Hz` display timings run 
 - **165 Hz / 144 Hz** peak selector + configurable idle timeout (`1.0s`–`5.0s`)
 - **Never Park Games** (keeps games continuously at peak Hz) & **Skip Camera App**
 - **Low-Brightness Guard** (skips 165 Hz switches when very dim)
-- **Zero-Redraw Floating Pill** (`165 Hz` / `LTPO`) & built-in **Feel Tester**
+- **Floating indicator** that updates only on state or theme changes and a built-in **Motion test**
 
 ## Build & Install
 

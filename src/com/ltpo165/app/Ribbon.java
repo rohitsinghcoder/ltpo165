@@ -33,10 +33,10 @@ final class Ribbon extends View {
         for (int i=0; i<lines.length; i++) {
             float t = i / (lines.length - 1f);
             Path p = lines[i] = new Path();
-            p.moveTo(0, h * (.81f + t*.50f));
-            p.cubicTo(w*.37f, h*(1.03f+t*.13f), w*(.49f+t*.15f), h*(1.15f-t*.51f),
+            p.moveTo(0, h * (.87f + t*.35f));
+            p.cubicTo(w*.38f, h*(1.10f+t*.13f), w*(.50f+t*.14f), h*(1.13f-t*.48f),
                     w*(.69f+t*.09f), h*(.61f+t*.29f));
-            p.cubicTo(w*(.81f+t*.08f), h*(.26f+t*.86f), w*.96f, h*(.28f+t*.12f), w*1.12f, h*(.55f-t*.53f));
+            p.cubicTo(w*(.81f+t*.08f), h*(.26f+t*.86f), w*.97f, h*(.32f+t*.08f), w*1.12f, h*(.42f-t*.02f));
         }
     }
 
