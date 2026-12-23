@@ -26,16 +26,16 @@ import java.util.function.IntConsumer;
 import static android.view.ViewGroup.LayoutParams.*;
 
 abstract class Ui extends Activity {
-    static final int BG = 0xff0a0a0b, PANEL = 0xff1a1a1d, WELL = 0xff101012;
-    static final int WHITE = 0xfffaf9f7, SOFT = 0xffaeafb6, ACCENT = 0xffff7049;
-    static final int LINE = 0x19ffffff;
+    Appearance palette;
     LinearLayout root, header, body;
 
     @Override protected void onCreate(Bundle saved) {
+        palette = new Appearance(Appearance.light(this));
+        setTheme(palette.light ? R.style.LightTheme : R.style.AppTheme);
         super.onCreate(saved);
         if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
         root = column();
-        root.setBackgroundColor(BG);
+        root.setBackgroundColor(palette.page);
         root.setOnApplyWindowInsetsListener((view, insets) -> {
             android.graphics.Insets bars = Build.VERSION.SDK_INT >= 30
                     ? insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout()
@@ -51,9 +51,15 @@ abstract class Ui extends Activity {
         setContentView(root);
     }
 
+    @Override protected void onStart() {
+        super.onStart();
+        // Settings may have changed the theme while this activity was in the back stack.
+        if (palette.light != Appearance.light(this)) recreate();
+    }
+
     void page(String title) {
         header.addView(iconButton(R.drawable.ic_back, "Back", v -> finish()));
-        header.addView(label(title, 23, WHITE, true), weight());
+        header.addView(label(title, 23, palette.ink, true), weight());
     }
 
     void scroll() {
@@ -77,8 +83,8 @@ abstract class Ui extends Activity {
     }
 
     void action(View view, int bg, int radius, View.OnClickListener click) {
-        view.setBackground(new RippleDrawable(ColorStateList.valueOf(0x24ffffff),
-                fill(bg, radius), fill(WHITE, radius)));
+        view.setBackground(new RippleDrawable(ColorStateList.valueOf(palette.ripple),
+                fill(bg, radius), fill(palette.ink, radius)));
         view.setOnClickListener(click);
         view.setFocusable(true);
     }
@@ -97,7 +103,7 @@ abstract class Ui extends Activity {
 
     LinearLayout panel() {
         LinearLayout box = column();
-        box.setBackground(fill(PANEL, 24));
+        box.setBackground(fill(palette.panel, 24));
         box.setClipToOutline(true);
         body.addView(box, full());
         return box;
@@ -115,7 +121,7 @@ abstract class Ui extends Activity {
     }
 
     void note(LinearLayout parent, String text) {
-        TextView t = label(text, 14, SOFT, false);
+        TextView t = label(text, 14, palette.secondary, false);
         t.setPadding(dp(8), dp(10), dp(8), dp(12));
         t.setLineSpacing(dp(2), 1);
         parent.addView(t, full());
@@ -127,7 +133,7 @@ abstract class Ui extends Activity {
 
     void divider(LinearLayout parent, int inset) {
         View line = new View(this);
-        line.setBackgroundColor(LINE);
+        line.setBackgroundColor(palette.divider);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(MATCH_PARENT, dp(.6f));
         lp.setMargins(dp(inset), 0, dp(20), 0);
         parent.addView(line, lp);
@@ -141,11 +147,11 @@ abstract class Ui extends Activity {
     }
 
     ImageView iconButton(int id, String description, View.OnClickListener listener) {
-        ImageView button = icon(id, WHITE);
+        ImageView button = icon(id, palette.ink);
         button.setContentDescription(description);
         button.setPadding(dp(12), dp(12), dp(12), dp(12));
         button.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(48)));
-        action(button, id == R.drawable.ic_back ? 0 : PANEL, 24, listener);
+        action(button, id == R.drawable.ic_back ? 0 : palette.panel, 24, listener);
         return button;
     }
 
@@ -153,13 +159,13 @@ abstract class Ui extends Activity {
         LinearLayout r = row();
         r.setMinimumHeight(dp(66));
         r.setPadding(dp(20), dp(12), dp(18), dp(12));
-        r.addView(icon(icon, 0xffe0dfe3), dp(22), dp(22));
+        r.addView(icon(icon, palette.icon), dp(22), dp(22));
         LinearLayout titles = column();
         titles.setPadding(dp(16), 0, dp(8), 0);
-        titles.addView(label(title, 16, WHITE, true));
+        titles.addView(label(title, 16, palette.ink, true));
         if (subtitle != null) {
             gap(titles, 3);
-            titles.addView(label(subtitle, 13, SOFT, false));
+            titles.addView(label(subtitle, 13, palette.secondary, false));
         }
         r.addView(titles, weight());
         parent.addView(r, full());
@@ -168,11 +174,11 @@ abstract class Ui extends Activity {
 
     TextView link(LinearLayout parent, int icon, String title, String sub, View.OnClickListener click) {
         LinearLayout r = item(parent, icon, title, sub);
-        TextView detail = label("", 14, SOFT, false);
+        TextView detail = label("", 14, palette.secondary, false);
         detail.setMaxWidth(dp(112));
         detail.setPadding(0, 0, dp(6), 0);
         r.addView(detail);
-        r.addView(icon(R.drawable.ic_chevron, SOFT), dp(18), dp(18));
+        r.addView(icon(R.drawable.ic_chevron, palette.secondary), dp(18), dp(18));
         action(r, 0, 0, click);
         return detail;
     }
@@ -216,9 +222,9 @@ abstract class Ui extends Activity {
 
         @Override protected void onDraw(Canvas c) {
             float y = getHeight() / 2f;
-            paint.setColor((int) colors.evaluate(fraction, 0xff515158, 0xffff6036));
+            paint.setColor((int) colors.evaluate(fraction, palette.switchOff, palette.switchOn));
             c.drawRoundRect(0, y - dp(15), getWidth(), y + dp(15), dp(15), dp(15), paint);
-            paint.setColor(WHITE);
+            paint.setColor(android.graphics.Color.WHITE);
             c.drawCircle(dp(15) + fraction * (getWidth() - dp(30)), y, dp(11.5f), paint);
         }
     }
@@ -239,11 +245,11 @@ abstract class Ui extends Activity {
     class Choices extends LinearLayout {
         Choices(String[] labels, int selected, IntConsumer listener) {
             super(Ui.this);
-            setBackground(fill(WELL, 28));
+            setBackground(fill(palette.well, 28));
             setPadding(dp(4), dp(4), dp(4), dp(4));
             for (int i = 0; i < labels.length; i++) {
                 int index = i;
-                TextView option = label(labels[i], 15, WHITE, true);
+                TextView option = label(labels[i], 15, palette.ink, true);
                 option.setGravity(Gravity.CENTER);
                 option.setMinimumHeight(dp(42));
                 option.setPadding(dp(4), dp(6), dp(4), dp(6));
@@ -263,8 +269,8 @@ abstract class Ui extends Activity {
             for (int i = 0; i < getChildCount(); i++) {
                 TextView item = (TextView) getChildAt(i);
                 item.setSelected(i == index);
-                item.setTextColor(i == index ? BG : SOFT);
-                item.setBackground(fill(i == index ? WHITE : 0, 24));
+                item.setTextColor(i == index ? palette.page : palette.secondary);
+                item.setBackground(fill(i == index ? palette.ink : 0, 24));
             }
         }
     }

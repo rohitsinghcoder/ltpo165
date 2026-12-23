@@ -14,13 +14,13 @@ public class MotionActivity extends Ui {
         super.onCreate(saved);
         page("Motion test");
         scroll();
-        state = label("", 26, WHITE, true);
+        state = label("", 26, palette.ink, true);
         state.setPadding(dp(8), dp(24), dp(8), 0);
         body.addView(state);
         note(body, "Swipe across the scale, then leave the screen still. Watch the controller return to LTPO after your idle delay.");
         gap(body, 16);
         HorizontalScrollView track = new HorizontalScrollView(this);
-        track.setBackground(fill(PANEL, 24));
+        track.setBackground(fill(palette.panel, 24));
         track.setClipToOutline(true);
         track.setHorizontalScrollBarEnabled(false);
         track.addView(new Scale(), dp(5600), dp(260));
@@ -42,7 +42,7 @@ public class MotionActivity extends Ui {
             for (int i=0; i<280; i++) {
                 boolean major = i % 5 == 0;
                 float x = dp(i * 20 + 40);
-                pen.setColor(major ? ACCENT : 0xff6d6e78);
+                pen.setColor(major ? palette.accent : 0xff6d6e78);
                 pen.setStrokeWidth(dp(major ? 4 : 2));
                 float half = dp(major ? 74 : 34) + dp(16)*(float)Math.sin(i*.36);
                 c.drawLine(x, dp(117)-half, x, dp(117)+half, pen);

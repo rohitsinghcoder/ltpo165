@@ -437,8 +437,6 @@ public class LtpoAccessibilityService extends AccessibilityService {
 
             GradientDrawable bg = new GradientDrawable();
             bg.setCornerRadius(dp(12));
-            bg.setColor(0xB311151C);
-            bg.setStroke(dp(1), 0x44FFFFFF);
             tv.setBackground(bg);
 
             WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
@@ -467,53 +465,42 @@ public class LtpoAccessibilityService extends AccessibilityService {
         }
     }
 
-    private void updatePillUi() {
+    @Override public void onConfigurationChanged(android.content.res.Configuration config) {
+        super.onConfigurationChanged(config);
+        updatePillUi();
+    }
+
+    void updatePillUi() {
         TextView tv = statusPillView;
         if (tv == null) return;
         int hz = Prefs.rateIdToHz(Prefs.getPeakRateId(this));
-        final String text;
-        final int textColor;
-        final int strokeColor;
+        boolean light = Appearance.light(this);
+        String text;
+        switch (currentState) {
+            case BOOSTED: text = hz + " Hz"; break;
+            case GAME_HOLD: text = hz + " GAME"; break;
+            case PARKED_LTPO: text = "LTPO"; break;
+            case SKIPPED_APP: text = "STOCK"; break;
+            case DIM_GUARD: text = "DIM"; break;
+            default: text = "OFF";
+        }
+        // Touch events with unchanged state must never wake the display to redraw this view.
+        if (text.contentEquals(tv.getText()) && Boolean.valueOf(light).equals(tv.getTag())) return;
+        Appearance colors = new Appearance(light);
+        int ink;
         switch (currentState) {
             case BOOSTED:
-                text = hz + " Hz";
-                textColor = 0xFFFF4D6A;
-                strokeColor = 0x88E5002B;
-                break;
-            case GAME_HOLD:
-                text = hz + " GAME";
-                textColor = 0xFFF59E0B;
-                strokeColor = 0x88F59E0B;
-                break;
-            case PARKED_LTPO:
-                text = "LTPO";
-                textColor = 0xFF4ADE80;
-                strokeColor = 0x6622C55E;
-                break;
-            case SKIPPED_APP:
-                text = "STOCK";
-                textColor = 0xFF94A3B8;
-                strokeColor = 0x4494A3B8;
-                break;
-            case DIM_GUARD:
-                text = "DIM 120";
-                textColor = 0xFF60A5FA;
-                strokeColor = 0x5560A5FA;
-                break;
-            default:
-                text = "OFF";
-                textColor = 0xFF64748B;
-                strokeColor = 0x3364748B;
-                break;
+            case GAME_HOLD: ink = colors.accent; break;
+            case PARKED_LTPO: ink = colors.idle; break;
+            case DIM_GUARD: ink = colors.dim; break;
+            default: ink = colors.secondary;
         }
-        // Only touch view if text actually changed — zero redundant redraws while idle!
-        if (!text.equals(tv.getText().toString())) {
-            tv.setText(text);
-            tv.setTextColor(textColor);
-            if (tv.getBackground() instanceof GradientDrawable) {
-                ((GradientDrawable) tv.getBackground()).setStroke(dp(1), strokeColor);
-            }
-        }
+        tv.setTag(light);
+        tv.setText(text);
+        tv.setTextColor(ink);
+        GradientDrawable bg = (GradientDrawable) tv.getBackground();
+        bg.setColor(colors.pillBackground);
+        bg.setStroke(dp(1), colors.pillBorder);
     }
 
     private void requestTileSync() {

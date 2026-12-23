@@ -22,7 +22,7 @@ public class MainActivity extends Ui {
         ImageView mark = new ImageView(this);
         mark.setImageResource(R.drawable.ic_mark);
         header.addView(mark, dp(32), dp(32));
-        TextView title = label("LTPO 165", 23, WHITE, true);
+        TextView title = label("LTPO 165", 23, palette.ink, true);
         title.setPadding(dp(10), 0, 0, 0);
         header.addView(title, weight());
         header.addView(iconButton(R.drawable.ic_settings, "Settings",
@@ -30,7 +30,7 @@ public class MainActivity extends Ui {
         scroll();
         hero();
         setup = item(body, R.drawable.ic_overlay, "Finish setup", Controller.SETUP);
-        ((LinearLayout) setup).addView(icon(R.drawable.ic_chevron, ACCENT), dp(20), dp(20));
+        ((LinearLayout) setup).addView(icon(R.drawable.ic_chevron, palette.accent), dp(20), dp(20));
         action(setup, 0, 18, v -> Controller.setup(this));
         gap(body, 14);
         controls();
@@ -52,14 +52,14 @@ public class MainActivity extends Ui {
 
     private void hero() {
         FrameLayout hero = new FrameLayout(this);
-        hero.setBackground(fill(0xff1f1f22, 28));
+        hero.setBackground(fill(palette.hero, 28));
         hero.setClipToOutline(true);
-        hero.addView(new Ribbon(this), MATCH_PARENT, MATCH_PARENT);
+        hero.addView(new Ribbon(this, palette.light), MATCH_PARENT, MATCH_PARENT);
         LinearLayout box = column();
         box.setPadding(dp(22), dp(12), dp(22), dp(22));
         LinearLayout top = row();
         top.setMinimumHeight(dp(50));
-        top.addView(label("Dynamic refresh", 18, WHITE, true), weight());
+        top.addView(label("Dynamic refresh", 18, palette.ink, true), weight());
         master = attachToggle(top, "Dynamic refresh", false, checked -> {
             if (checked && !Controller.ready(this)) {
                 master.setChecked(false);
@@ -74,13 +74,13 @@ public class MainActivity extends Ui {
         gap(box, 8);
         LinearLayout figure = row();
         figure.setGravity(Gravity.BOTTOM);
-        rate = label("", 92, WHITE, false);
+        rate = label("", 92, palette.ink, false);
         rate.setLetterSpacing(-.07f);
         rate.setSingleLine();
         rate.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP,
                 Math.min(92, getResources().getConfiguration().screenWidthDp * .23f));
         figure.addView(rate, WRAP_CONTENT, WRAP_CONTENT);
-        TextView units = label("Hz", 26, WHITE, false);
+        TextView units = label("Hz", 26, palette.ink, false);
         units.setPadding(dp(10), 0, 0, dp(13));
         figure.addView(units);
         box.addView(figure);
@@ -88,7 +88,7 @@ public class MainActivity extends Ui {
         LinearLayout line = row();
         dot = new View(this);
         line.addView(dot, dp(8), dp(8));
-        status = label("", 14, 0xffdfdfe2, true);
+        status = label("", 14, palette.icon, true);
         status.setPadding(dp(9), 0, 0, 0);
         line.addView(status);
         box.addView(line);
@@ -159,7 +159,7 @@ public class MainActivity extends Ui {
         String text = Controller.state(this);
         if (!text.contentEquals(status.getText())) {
             status.setText(text);
-            dot.setBackground(fill(on ? ACCENT : SOFT, 4));
+            dot.setBackground(fill(on ? palette.accent : palette.secondary, 4));
         }
     }
 }

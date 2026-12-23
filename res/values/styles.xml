@@ -4,6 +4,17 @@
         <item name="android:windowBackground">#0A0A0B</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
-        <item name="android:colorAccent">#FF653F</item>
+        <item name="android:colorAccent">#FF7049</item>
+        <item name="android:forceDarkAllowed">false</item>
+    </style>
+    <style name="LightTheme" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans-serif</item>
+        <item name="android:windowBackground">#F3F3F5</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:colorAccent">#BD3915</item>
+        <item name="android:forceDarkAllowed">false</item>
     </style>
 </resources>

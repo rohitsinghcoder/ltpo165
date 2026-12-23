@@ -26,6 +26,11 @@ final class Controller {
         }
     }
 
+    static void appearanceChanged() {
+        LtpoAccessibilityService service = LtpoAccessibilityService.getInstance();
+        if (service != null) service.updatePillUi();
+    }
+
     static void changed(Context c) {
         LtpoAccessibilityService service = LtpoAccessibilityService.getInstance();
         if (service != null) service.onConfigChanged();

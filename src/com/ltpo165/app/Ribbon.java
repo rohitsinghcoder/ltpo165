@@ -15,13 +15,20 @@ final class Ribbon extends View {
     private final Path[] lines = new Path[48];
     private Shader glow, strands;
 
-    Ribbon(Context context) { super(context); }
+    private final boolean light;
+
+    Ribbon(Context context, boolean light) {
+        super(context);
+        this.light = light;
+    }
 
     @Override protected void onSizeChanged(int w, int h, int oldW, int oldH) {
         glow = new RadialGradient(w * .92f, h * .84f, w * .62f,
-                new int[]{0x72ed3300, 0x30a52309, 0x00202225}, null, Shader.TileMode.CLAMP);
+                light ? new int[]{0x76ff9260, 0x39ff9c70, 0x00fffaf6}
+                        : new int[]{0x72ed3300, 0x30a52309, 0x00202225}, null, Shader.TileMode.CLAMP);
         strands = new LinearGradient(.25f*w, h, w, .6f*h,
-                new int[]{0x00ff4526, 0xaaff3821, 0xffff391e, 0xffffb172, 0xffff4d16},
+                light ? new int[]{0x00ff4526, 0xbbee5422, 0xffef3914, 0xffff8738, 0xffed3d14}
+                        : new int[]{0x00ff4526, 0xaaff3821, 0xffff391e, 0xffffb172, 0xffff4d16},
                 new float[]{0,.32f,.63f,.86f,1}, Shader.TileMode.CLAMP);
         for (int i=0; i<lines.length; i++) {
             float t = i / (lines.length - 1f);

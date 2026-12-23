@@ -48,14 +48,15 @@ public class PickerActivity extends Ui {
         chosen = exclusions ? Prefs.getExcludedApps(this) : Prefs.getArmedApps(this);
         page(exclusions ? "Excluded apps" : "Selected apps");
         search = new EditText(this);
-        search.setBackground(fill(PANEL, 22));
+        search.setBackground(fill(palette.panel, 22));
         search.setTextSize(16);
         search.setSingleLine(true);
         search.setHint("Search apps or packages");
-        search.setHintTextColor(SOFT);
-        search.setTextColor(WHITE);
+        search.setHintTextColor(palette.secondary);
+        search.setTextColor(palette.ink);
         search.setPadding(dp(16), dp(14), dp(16), dp(14));
         search.setCompoundDrawablesWithIntrinsicBounds(R.drawable.ic_search, 0, 0, 0);
+        search.setCompoundDrawableTintList(android.content.res.ColorStateList.valueOf(palette.icon));
         search.setCompoundDrawablePadding(dp(10));
         search.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
@@ -89,7 +90,7 @@ public class PickerActivity extends Ui {
             if (!chosen.remove(pkg)) chosen.add(pkg);
             save();
         });
-        empty = label("Loading apps…", 16, SOFT, false);
+        empty = label("Loading apps…", 16, palette.secondary, false);
         empty.setGravity(Gravity.CENTER);
         root.addView(empty, MATCH_PARENT, MATCH_PARENT);
         root.addView(list, MATCH_PARENT, MATCH_PARENT);
@@ -99,7 +100,7 @@ public class PickerActivity extends Ui {
     }
 
     private TextView tool(String title, View.OnClickListener click) {
-        TextView button = label(title, 14, ACCENT, true);
+        TextView button = label(title, 14, palette.accent, true);
         button.setPadding(dp(9), dp(14), dp(9), dp(14));
         button.setMinimumHeight(dp(52));
         button.setGravity(Gravity.CENTER_VERTICAL);
@@ -163,7 +164,7 @@ public class PickerActivity extends Ui {
     class Holder {
         final LinearLayout box = row();
         final ImageView image = new ImageView(PickerActivity.this);
-        final TextView title = label("", 16, WHITE, true), pkg = label("", 12, SOFT, false);
+        final TextView title = label("", 16, palette.ink, true), pkg = label("", 12, palette.secondary, false);
         final CheckBox check = new CheckBox(PickerActivity.this);
         Holder() {
             box.setPadding(dp(8), dp(11), dp(4), dp(11));
