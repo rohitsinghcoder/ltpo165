@@ -23,6 +23,7 @@ import android.database.ContentObserver;
 import android.graphics.PixelFormat;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.hardware.display.DisplayManager;
 import android.media.AudioManager;
 import android.os.Binder;
 import android.os.Build;
@@ -37,6 +38,7 @@ import android.provider.Settings;
 import android.service.quicksettings.TileService;
 import android.util.Log;
 import android.util.TypedValue;
+import android.view.Display;
 import android.view.Gravity;
 import android.view.WindowManager;
 import android.widget.TextView;
@@ -78,29 +80,30 @@ public class LtpoEngineService extends Service {
     private static final float TOUCH_WAKE_MIN_HZ = 85f;
     private static final float GPU_FLING_COAST_THRESHOLD = 0.08f;
     private static final float GPU_EXTEND_THRESHOLD = 0.08f;
-    private static final float GPU_WAKE_LOW_THRESHOLD = 0.05f;
-    private static final float GPU_WAKE_HIGH_THRESHOLD = 0.16f;
-    private static final float GPU_PARKED_TRIGGER_THRESHOLD = 0.04f;
+    private static final float GPU_WAKE_LOW_THRESHOLD = 0.03f;
+    private static final float GPU_WAKE_HIGH_THRESHOLD = 0.14f;
+    private static final float GPU_PARKED_TRIGGER_THRESHOLD = 0.03f;
     private static final long INPUT_THROTTLE_SLACK_MS = 150L;
     private static final long MAX_FLING_COAST_MS = 2_000L;
     private static final long FLING_COAST_STEP_MS = 350L;
     private static final long APP_SWITCH_CAP_MS = 1_200L;
     private static final long MAX_GPU_EXTEND_MS = 12_000L;
-    private static final long POST_RELEASE_GPU_GRACE_MS = 300L;
-    private static final long VRR_TOUCH_VERIFY_DELAY_MS = 35L;
+    private static final long POST_RELEASE_GPU_GRACE_MS = 180L;
+    private static final long SPECULATIVE_VERIFY_DELAY_MS = 65L;
+    private static final long FALSE_WAKE_COOLDOWN_MS = 1_200L;
     private static final long BRIGHTNESS_DEBOUNCE_MS = 200L;
     private static final long THERMAL_CACHE_TTL_MS = 2_000L;
     private static final long HOLD_FAIL_COOLDOWN_MS = 1_500L;
 
-    // Adaptive polling intervals (tuned for fast wake + minimal wakeups over 8-10h SOT)
-    private static final long POLL_VRR_BURST_MS = 90L;     // 0..5s static
-    private static final long POLL_VRR_MED_MS = 160L;      // 5..25s static
-    private static final long POLL_VRR_SLOW_MS = 280L;     // 25..90s static
-    private static final long POLL_VRR_DEEP_MS = 450L;     // >90s static
-    private static final long POLL_PARKED120_0_MS = 120L;  // 0..4s post-release 120 Hz
-    private static final long POLL_PARKED120_1_MS = 240L;  // 4..20s
-    private static final long POLL_PARKED120_2_MS = 450L;  // 20..60s
-    private static final long POLL_PARKED120_3_MS = 750L;  // >60s
+    // Ultra-responsive polling fallback (primary wake is push-driven via DisplayManager EVENT_TYPE_DISPLAY_REFRESH_RATE)
+    private static final long POLL_VRR_BURST_MS = 40L;     // 0..5s static (~20 ms avg fallback)
+    private static final long POLL_VRR_MED_MS = 70L;       // 5..30s static (~35 ms avg)
+    private static final long POLL_VRR_SLOW_MS = 110L;     // 30..120s static (~55 ms avg)
+    private static final long POLL_VRR_DEEP_MS = 160L;     // >120s static (~80 ms avg)
+    private static final long POLL_PARKED120_0_MS = 40L;   // 0..3.5s post-release 120 Hz (instant re-touch!)
+    private static final long POLL_PARKED120_1_MS = 90L;   // 3.5..20s
+    private static final long POLL_PARKED120_2_MS = 160L;  // 20..60s
+    private static final long POLL_PARKED120_3_MS = 260L;  // >60s
     private static final long POLL_GAME_MS = 2_500L;
     private static final long POLL_VIDEO_MS = 2_000L;
     private static final long POLL_THERMAL_MS = 2_500L;
@@ -229,7 +232,10 @@ public class LtpoEngineService extends Service {
     private KeyguardManager keyguardManager;
     private PowerManager powerManager;
     private AudioManager audioManager;
+    private DisplayManager displayManager;
     private volatile TextView statusPillView;
+    private boolean displayListenerRegistered = false;
+    private volatile long displayRefreshEvents = 0L;
 
     private final Map<String, Boolean> gameCache = new HashMap<>();
     private final Set<String> seenHighHzPkgs = new HashSet<>();
@@ -275,13 +281,15 @@ public class LtpoEngineService extends Service {
 
     // Polling & timing state (engineThread only)
     private boolean sawTouchIdle = false;
-    private boolean pendingVrrTouchVerify = false;
+    private boolean pendingSpeculativeVerify = false;
+    private long speculativeVerifyAtMs = 0L;
+    private long falseWakeCooldownUntilMs = 0L;
     private long idleSinceMs = 0L;
     private long lastReleaseMs = 0L;
     private boolean sawLowGpuWhileParked = false;
     private long last60HzGpuMs = 0L;
     private long last60HzDumpMs = 0L;
-    private long dump60HzBackoffMs = 350L;
+    private long dump60HzBackoffMs = 300L;
     private long lastParked120DumpMs = 0L;
     private long parked120GpuDumpBackoffMs = 200L;
     private long lastSeenUserActivityMs = 0L;
@@ -354,6 +362,28 @@ public class LtpoEngineService extends Service {
 
     private ContentObserver brightnessObserver;
 
+    private final DisplayManager.DisplayListener displayRefreshListener = new DisplayManager.DisplayListener() {
+        @Override public void onDisplayAdded(int displayId) {}
+        @Override public void onDisplayRemoved(int displayId) {}
+        @Override public void onDisplayChanged(int displayId) {
+            if (displayId != Display.DEFAULT_DISPLAY
+                    || destroyed || !screenOn || powerSaveMode || !cfg.enabled) {
+                return;
+            }
+            if (isHolding || currentState == State.SKIPPED_APP || currentState == State.DIM_GUARD) {
+                return;
+            }
+            if (isKeyguardLocked()) return;
+            long now = SystemClock.uptimeMillis();
+            if ((now - lastReleaseMs) < 120L) return; // ignore our own 165->120 release echo
+            displayRefreshEvents++;
+            if (engineHandler != null) {
+                engineHandler.removeCallbacks(loopRunnable);
+                engineHandler.post(loopRunnable);
+            }
+        }
+    };
+
     private final BroadcastReceiver screenReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
@@ -422,6 +452,7 @@ public class LtpoEngineService extends Service {
         keyguardManager = (KeyguardManager) getSystemService(KEYGUARD_SERVICE);
         powerManager = (PowerManager) getSystemService(POWER_SERVICE);
         audioManager = (AudioManager) getSystemService(AUDIO_SERVICE);
+        displayManager = (DisplayManager) getSystemService(DISPLAY_SERVICE);
         screenOn = (powerManager == null) || powerManager.isInteractive();
         powerSaveMode = isDevicePowerSaveMode();
         isLandscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
@@ -462,6 +493,7 @@ public class LtpoEngineService extends Service {
         } else {
             registerReceiver(screenReceiver, filter);
         }
+        registerDisplayRefreshListener();
 
         if (DEBUG_LOG) {
             Log.i(TAG, "LtpoEngineService v2.1 created; interactive=" + screenOn
@@ -497,6 +529,7 @@ public class LtpoEngineService extends Service {
     public void onDestroy() {
         destroyed = true;
         sInstance = null;
+        unregisterDisplayRefreshListener();
         unregisterBrightnessObserver();
         if (fgStarted) {
             try { unregisterReceiver(screenReceiver); } catch (Throwable ignored) {}
@@ -553,9 +586,10 @@ public class LtpoEngineService extends Service {
     @Override
     protected void dump(FileDescriptor fd, PrintWriter pw, String[] args) {
         Config c = cfg;
-        pw.println("LTPO 165 Engine v2.1.0");
+        pw.println("LTPO 165 Engine v2.2.0");
         pw.println("  state=" + currentState + " holding=" + isHolding
-                + " heldRateId=" + heldRateId + " voteMode=" + OplusRateBridge.getActiveModeLabel());
+                + " heldRateId=" + heldRateId + " voteMode=" + OplusRateBridge.getActiveModeLabel()
+                + " displayListener=" + displayListenerRegistered + " pushEvents=" + displayRefreshEvents);
         pw.println("  enabled=" + (c != null && c.enabled) + " peakHz=" + (c != null ? Prefs.rateIdToHz(c.peakRateId) : 0)
                 + " idleMs=" + (c != null ? c.idleMs : 0) + " allApps=" + (c != null && c.allApps)
                 + " showPill=" + (c != null && c.showPill));
@@ -762,6 +796,27 @@ public class LtpoEngineService extends Service {
         try { getContentResolver().unregisterContentObserver(brightnessObserver); } catch (Throwable ignored) {}
     }
 
+    private void registerDisplayRefreshListener() {
+        if (displayListenerRegistered || displayManager == null || engineHandler == null) return;
+        if (Build.VERSION.SDK_INT >= 36) {
+            try {
+                displayManager.registerDisplayListener(
+                        engineHandler::post,
+                        DisplayManager.EVENT_TYPE_DISPLAY_REFRESH_RATE,
+                        displayRefreshListener);
+                displayListenerRegistered = true;
+            } catch (Throwable t) {
+                Log.w(TAG, "registerDisplayListener(REFRESH_RATE) failed: " + t.getMessage());
+            }
+        }
+    }
+
+    private void unregisterDisplayRefreshListener() {
+        if (!displayListenerRegistered || displayManager == null) return;
+        displayListenerRegistered = false;
+        try { displayManager.unregisterDisplayListener(displayRefreshListener); } catch (Throwable ignored) {}
+    }
+
     private void scheduleLoop(long delayMs) {
         if (engineHandler == null || destroyed || !screenOn || powerSaveMode || !cfg.enabled) return;
         engineHandler.removeCallbacks(loopRunnable);
@@ -871,6 +926,36 @@ public class LtpoEngineService extends Service {
             if (heldRateId != c.peakRateId && nowMs >= holdFailCooldownUntilMs) {
                 acquireHold(c.peakRateId, State.BOOSTED, "rate-change");
             }
+
+            // Deferred verification of zero-wait speculative boost (~65 ms after instant 165 Hz ramp):
+            // Confirms real touch & foreground safety without adding ANY latency to frame 1.
+            if (pendingSpeculativeVerify && nowMs >= speculativeVerifyAtMs) {
+                pendingSpeculativeVerify = false;
+                if (!checkAppEligibleBeforeWake()) {
+                    return 1_000L;
+                }
+                if (precision) {
+                    long actTs = PowerActivityProbe.readLastUserActivityUptimeMs(this);
+                    lastParked120DumpMs = nowMs;
+                    if (actTs > lastSeenUserActivityMs) {
+                        lastSeenUserActivityMs = actTs;
+                        dumpMissStreak = 0;
+                        interactionCount++;
+                        long effectiveIdleMs = c.idleMs + INPUT_THROTTLE_SLACK_MS;
+                        boostDeadlineMs = Math.max(nowMs + 400L, actTs + effectiveIdleMs);
+                    } else if (actTs > 0) {
+                        // Confirmed non-touch blip (clock tick / notification / static animation):
+                        // drop immediately and cool down so animations never flash 165 Hz.
+                        falseWakeCooldownUntilMs = nowMs + FALSE_WAKE_COOLDOWN_MS;
+                        parked120GpuDumpBackoffMs = Math.min(4_000L, parked120GpuDumpBackoffMs * 2L);
+                        releaseHold(State.PARKED_LTPO, "false-wake");
+                        return POLL_VRR_BURST_MS;
+                    }
+                } else {
+                    interactionCount++;
+                }
+            }
+
             if (precision) {
                 if (nowMs >= boostDeadlineMs) {
                     long actTs = PowerActivityProbe.readLastUserActivityUptimeMs(this);
@@ -939,24 +1024,6 @@ public class LtpoEngineService extends Service {
         if (idleSinceMs == 0L) idleSinceMs = nowMs;
         long staticDurationMs = nowMs - idleSinceMs;
 
-        // 35 ms follow-up verification for VRR-vs-PowerManager touch-wake race
-        if (pendingVrrTouchVerify) {
-            pendingVrrTouchVerify = false;
-            if (precision) {
-                long actTs = PowerActivityProbe.readLastUserActivityUptimeMs(this);
-                lastParked120DumpMs = nowMs;
-                if (actTs > lastSeenUserActivityMs) {
-                    lastSeenUserActivityMs = actTs;
-                    if (!checkAppEligibleBeforeWake()) return 1_000L;
-                    interactionCount++;
-                    boostNow("vrr-touch", actTs, c.idleMs);
-                    return computeBoostSleepMs(nowMs, true);
-                }
-                // Confirmed non-touch blip (clock/notification): back off without resetting idleSinceMs
-                parked120GpuDumpBackoffMs = Math.min(4_000L, parked120GpuDumpBackoffMs * 2L);
-            }
-        }
-
         boolean vrrOk = OplusVrrBridge.readSnapshot(vrrSnap);
         float renderHz = vrrOk ? vrrSnap.renderHz : -1f;
 
@@ -972,7 +1039,7 @@ public class LtpoEngineService extends Service {
             // For 120 Hz-capable apps (95%+ of apps), ColorOS's kernel touch driver ALWAYS jumps
             // 60 -> 120 Hz on touch — so perform ZERO oiface and ZERO power.dump calls while parked!
             boolean is60HzCappedApp = !currentPkg.isEmpty() && !seenHighHzPkgs.contains(currentPkg);
-            if (precision && is60HzCappedApp && renderHz >= 58f && (nowMs - last60HzGpuMs) >= 350L) {
+            if (precision && is60HzCappedApp && renderHz >= 58f && (nowMs - last60HzGpuMs) >= 70L) {
                 last60HzGpuMs = nowMs;
                 float gpu = OplusOifaceBridge.readGpuLoad();
                 if (gpu >= GPU_PARKED_TRIGGER_THRESHOLD && (nowMs - last60HzDumpMs) >= dump60HzBackoffMs) {
@@ -980,7 +1047,7 @@ public class LtpoEngineService extends Service {
                     long actTs = PowerActivityProbe.readLastUserActivityUptimeMs(this);
                     if (actTs > lastSeenUserActivityMs) {
                         lastSeenUserActivityMs = actTs;
-                        dump60HzBackoffMs = 350L;
+                        dump60HzBackoffMs = 300L;
                         if (checkAppEligibleBeforeWake()) {
                             interactionCount++;
                             boostNow("input-60", actTs, c.idleMs);
@@ -991,7 +1058,7 @@ public class LtpoEngineService extends Service {
                     // Non-touch 60fps animation/video: back off dump probes exponentially
                     dump60HzBackoffMs = Math.min(4_500L, dump60HzBackoffMs * 2L);
                 } else if (gpu >= 0f && gpu < GPU_PARKED_TRIGGER_THRESHOLD) {
-                    dump60HzBackoffMs = 350L;
+                    dump60HzBackoffMs = 300L;
                 }
             }
             return parkedVrrDelay(staticDurationMs);
@@ -1000,6 +1067,16 @@ public class LtpoEngineService extends Service {
         // Case 2: Kernel Touch-Wake Edge (60 Hz TouchIdle -> 120 Hz active!)
         if (sawTouchIdle && renderHz >= TOUCH_WAKE_MIN_HZ) {
             sawTouchIdle = false;
+            if (nowMs >= falseWakeCooldownUntilMs) {
+                // Zero-lag speculative boost: hold 165 Hz IMMEDIATELY (0.3 ms) on touch-wake,
+                // then verify PowerManager + UsageStats 65 ms later while already gliding at 165 Hz!
+                if (isLauncherOrSearch(currentPkg) && !checkAppEligibleBeforeWake()) {
+                    return 1_000L;
+                }
+                boostNowSpeculative("vrr-touch", nowMs, c.idleMs);
+                return SPECULATIVE_VERIFY_DELAY_MS;
+            }
+            // Within false-wake cooldown: confirm real input first before boosting
             if (precision) {
                 long actTs = PowerActivityProbe.readLastUserActivityUptimeMs(this);
                 lastParked120DumpMs = nowMs;
@@ -1010,26 +1087,34 @@ public class LtpoEngineService extends Service {
                     boostNow("vrr-touch", actTs, c.idleMs);
                     return computeBoostSleepMs(nowMs, true);
                 }
-                // VRR jumps in <2 ms while PowerManager updates 5-25 ms later: verify once in 35 ms!
-                pendingVrrTouchVerify = true;
-                return VRR_TOUCH_VERIFY_DELAY_MS;
-            } else {
-                if (!checkAppEligibleBeforeWake()) return 1_000L;
-                interactionCount++;
-                boostNow("vrr-touch", 0L, c.idleMs);
-                return computeBoostSleepMs(nowMs, false);
             }
+            return parked120Delay(staticDurationMs);
         }
 
-        // Case 3: Parked while renderHz > 65 Hz (1-3 s post-release before TouchIdle, or dim screen)
+        // Case 3: Parked while renderHz > 65 Hz (0-3.5 s post-release before TouchIdle, or dim screen)
         if (precision) {
-            // Gate PowerManagerService.dumpAsync() on cheap oiface GPU activity OR sparse safety heartbeat
-            // to eliminate ~90% of idle system_server mLock dumps while keeping instant re-scroll response.
             float gpu = OplusOifaceBridge.readGpuLoad();
+            if (gpu >= 0f && gpu < GPU_WAKE_LOW_THRESHOLD) {
+                sawLowGpuWhileParked = true;
+                parked120GpuDumpBackoffMs = 200L;
+            } else if (sawLowGpuWhileParked
+                    && gpu >= GPU_PARKED_TRIGGER_THRESHOLD
+                    && (nowMs - lastReleaseMs) >= POST_RELEASE_GPU_GRACE_MS
+                    && nowMs >= falseWakeCooldownUntilMs) {
+                // Instant re-touch during the 0-3.5s post-release window: GPU rose from idle ->
+                // boost speculatively immediately (0 ms power.dump wait!), verified 65 ms later!
+                sawLowGpuWhileParked = false;
+                if (isLauncherOrSearch(currentPkg) && !checkAppEligibleBeforeWake()) {
+                    return 1_000L;
+                }
+                boostNowSpeculative("gpu-touch", nowMs, c.idleMs);
+                return SPECULATIVE_VERIFY_DELAY_MS;
+            }
+
             long sinceDump = nowMs - lastParked120DumpMs;
             boolean gpuTriggered = (gpu >= GPU_PARKED_TRIGGER_THRESHOLD && sinceDump >= parked120GpuDumpBackoffMs);
             boolean heartbeatDue = (sinceDump >= parked120HeartbeatMs(staticDurationMs));
-            if (gpuTriggered || heartbeatDue || gpu < 0f && sinceDump >= 500L) {
+            if (gpuTriggered || heartbeatDue || (gpu < 0f && sinceDump >= 350L)) {
                 lastParked120DumpMs = nowMs;
                 long actTs = PowerActivityProbe.readLastUserActivityUptimeMs(this);
                 if (actTs > lastSeenUserActivityMs) {
@@ -1043,13 +1128,11 @@ public class LtpoEngineService extends Service {
                 if (gpuTriggered) {
                     parked120GpuDumpBackoffMs = Math.min(4_000L, parked120GpuDumpBackoffMs * 2L);
                 }
-            } else if (gpu >= 0f && gpu < GPU_PARKED_TRIGGER_THRESHOLD) {
-                parked120GpuDumpBackoffMs = 200L;
             }
             return parked120Delay(staticDurationMs);
         }
 
-        // Zero-ADB VRR fallback while parked at 120 Hz: recover rapid re-scrolls via GPU rising edge
+        // Zero-ADB VRR fallback while parked at 120 Hz: instant re-scroll via GPU rising edge
         if (renderHz >= TOUCH_WAKE_MIN_HZ && (nowMs - lastReleaseMs) >= POST_RELEASE_GPU_GRACE_MS) {
             float gpu = OplusOifaceBridge.readGpuLoad();
             if (gpu >= 0f && gpu < GPU_WAKE_LOW_THRESHOLD) {
@@ -1062,7 +1145,7 @@ public class LtpoEngineService extends Service {
                 return computeBoostSleepMs(nowMs, false);
             }
         }
-        return parkedVrrDelay(staticDurationMs);
+        return parked120Delay(staticDurationMs);
     }
 
     /** Fast incremental foreground check right before waking so Camera/Bank/Excluded apps never flash 165 Hz. */
@@ -1116,6 +1199,11 @@ public class LtpoEngineService extends Service {
     }
 
     private long computeBoostSleepMs(long nowMs, boolean precision) {
+        if (pendingSpeculativeVerify) {
+            long untilVerify = speculativeVerifyAtMs - nowMs;
+            if (untilVerify > 0L) return Math.max(25L, untilVerify);
+            return 25L;
+        }
         long rem = boostDeadlineMs - nowMs;
         if (rem <= 0L) return 80L;
         long cap;
@@ -1142,22 +1230,22 @@ public class LtpoEngineService extends Service {
 
     private static long parkedVrrDelay(long staticDurationMs) {
         if (staticDurationMs < 5_000L) return POLL_VRR_BURST_MS;
-        if (staticDurationMs < 25_000L) return POLL_VRR_MED_MS;
-        if (staticDurationMs < 90_000L) return POLL_VRR_SLOW_MS;
+        if (staticDurationMs < 30_000L) return POLL_VRR_MED_MS;
+        if (staticDurationMs < 120_000L) return POLL_VRR_SLOW_MS;
         return POLL_VRR_DEEP_MS;
     }
 
     private static long parked120Delay(long staticDurationMs) {
-        if (staticDurationMs < 4_000L) return POLL_PARKED120_0_MS;
+        if (staticDurationMs < 3_500L) return POLL_PARKED120_0_MS;
         if (staticDurationMs < 20_000L) return POLL_PARKED120_1_MS;
         if (staticDurationMs < 60_000L) return POLL_PARKED120_2_MS;
         return POLL_PARKED120_3_MS;
     }
 
     private static long parked120HeartbeatMs(long staticDurationMs) {
-        if (staticDurationMs < 4_000L) return 1_200L;
-        if (staticDurationMs < 20_000L) return 2_500L;
-        return 4_500L;
+        if (staticDurationMs < 3_500L) return 1_200L;
+        if (staticDurationMs < 20_000L) return 2_000L;
+        return 3_500L;
     }
 
     private static long skippedBackoffMs(long durMs) {
@@ -1176,19 +1264,35 @@ public class LtpoEngineService extends Service {
 
     private void resetIdleTracking() {
         sawTouchIdle = false;
-        pendingVrrTouchVerify = false;
+        pendingSpeculativeVerify = false;
+        speculativeVerifyAtMs = 0L;
         idleSinceMs = 0L;
         sawLowGpuWhileParked = false;
-        dump60HzBackoffMs = 350L;
+        dump60HzBackoffMs = 300L;
         parked120GpuDumpBackoffMs = 200L;
         dumpMissStreak = 0;
+    }
+
+    private void boostNowSpeculative(String reason, long nowMs, long durationMs) {
+        if (destroyed || !screenOn || powerSaveMode || !cfg.enabled) return;
+        sawTouchIdle = false;
+        idleSinceMs = 0L;
+        sawLowGpuWhileParked = false;
+        dumpMissStreak = 0;
+        boostStartMs = nowMs;
+        launchBurstActive = isLauncherOrSearch(currentPkg);
+        pendingSpeculativeVerify = true;
+        speculativeVerifyAtMs = nowMs + SPECULATIVE_VERIFY_DELAY_MS;
+        boostDeadlineMs = nowMs + durationMs + INPUT_THROTTLE_SLACK_MS;
+        acquireHold(cfg.peakRateId, State.BOOSTED, reason);
     }
 
     private void boostNow(String reason, long actTs, long durationMs) {
         if (destroyed || !screenOn || powerSaveMode || !cfg.enabled) return;
         long nowMs = SystemClock.uptimeMillis();
         sawTouchIdle = false;
-        pendingVrrTouchVerify = false;
+        pendingSpeculativeVerify = false;
+        speculativeVerifyAtMs = 0L;
         idleSinceMs = 0L;
         sawLowGpuWhileParked = false;
         dumpMissStreak = 0;
@@ -1254,7 +1358,8 @@ public class LtpoEngineService extends Service {
             lastTrigger = reason;
             currentState = nextState;
             sawTouchIdle = false;
-            pendingVrrTouchVerify = false;
+            pendingSpeculativeVerify = false;
+            speculativeVerifyAtMs = 0L;
             sawLowGpuWhileParked = false;
             dumpMissStreak = 0;
             long now = SystemClock.uptimeMillis();
