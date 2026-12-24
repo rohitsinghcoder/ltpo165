@@ -18,7 +18,9 @@ The owner runs a **OnePlus 15 (`CPH2745`, ColorOS 17 / Android 17)** for **8–1
 
 ---
 
-## 2. Verified Ground-Truth Findings
+## 2. Historical observations from earlier builds
+
+These notes preserve earlier experiments, including timings and hypotheses about third-party payment checks. They are specific to their original setup. See the [evaluation plan](docs/evaluation.md) for current evidence, remaining uncertainty and validation steps. No payment outcome, timing or physical idle rate is guaranteed.
 
 ### Display Hardware & Kernel (OnePlus 15 BOE X3 vs OnePlus 16 BOE X4)
 - Verified from OnePlus 15's official kernel devicetree (`OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_sm8850`, panels `AD296`/`AA601`) and live `/my_product/vendor/etc/multimedia_display_adfr2minfps_config.xml`:

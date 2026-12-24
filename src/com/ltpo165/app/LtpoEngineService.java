@@ -54,19 +54,9 @@ import java.util.Set;
 import java.util.concurrent.CopyOnWriteArraySet;
 
 /**
- * Zero-Accessibility, Zero-Overlay, Banking-Safe Dynamic LTPO Engine for OnePlus 15 (ColorOS 17).
- *
- * v2.1.0 Architecture Highlights (engineered for 8-10 hr/day SOT):
- * - Zero AccessibilityService, zero mandatory Overlay, zero Choreographer loop.
- * - Zero wakeups on screen OFF, lockscreen/keyguard, Battery Saver, Master OFF, and DIM_GUARD.
- * - Priority 140 display token (`tx 16` enterPSModeOnRateWithToken) with automatic `tx 13` fallback,
- *   paired with lockscreen/FOD (`130`) and thermal (`THERMAL_STATUS_SEVERE`) safety guards so
- *   launcher/app-switch boosts (`85`/`90`) never stomp 165 Hz mid-transition.
- * - Precision Mode (`DUMP`) with bounded GPU fling-coasting (no mid-fling 165->120 drops),
- *   35 ms VRR-to-PowerManager race verification, and GPU-gated parked-120 Hz dumping (cuts
- *   ~90% of idle `system_server` PowerManagerService dumps).
- * - Landscape + audio fullscreen video guard (stock 24/30/60 Hz, zero judder, zero 165 Hz waste).
- * - Idempotent split-screen/dialog payment activity tracker + fast launcher-burst `UsageEvents`.
+ * ColorOS dynamic refresh controller. A single handler serializes display requests,
+ * input estimates and foreground checks. Vendor votes do not measure panel refresh.
+ * App-specific rules are best effort and require Usage Access.
  */
 public class LtpoEngineService extends Service {
     private static final String TAG = "LTPO165";
@@ -220,7 +210,7 @@ public class LtpoEngineService extends Service {
         }
     }
 
-    private final IBinder displayToken = new Binder();
+    private final DisplayVote vote = OplusRateBridge.forToken(new Binder());
     private final Object rateLock = new Object();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private HandlerThread engineThread;
@@ -322,6 +312,9 @@ public class LtpoEngineService extends Service {
     private final Runnable loopRunnable = new Runnable() {
         @Override
         public void run() {
+            // A broadcast can queue a tick while the preceding one is in an IPC.
+            // Coalesce duplicate callbacks before scheduling the next deadline.
+            engineHandler.removeCallbacks(this);
             long nextDelay = engineTick();
             if (nextDelay > 0 && !destroyed && screenOn && !powerSaveMode && cfg.enabled && engineHandler != null) {
                 engineHandler.postDelayed(this, nextDelay);
@@ -351,8 +344,10 @@ public class LtpoEngineService extends Service {
                 releaseRetryCount++;
                 engineHandler.postDelayed(this, 500L * releaseRetryCount);
             } else {
-                pendingRelease = false;
+                if (pendingRelease) Log.w(TAG, "Display release still unconfirmed after retries");
+                postUpdatePillIfVisible();
                 releaseRetryCount = 0;
+                notifyListeners();
                 if (!cfg.enabled) {
                     mainHandler.post(stopIfDisabledRunnable);
                 }
@@ -361,6 +356,11 @@ public class LtpoEngineService extends Service {
     };
 
     private ContentObserver brightnessObserver;
+    private final AppOpsManager.OnOpChangedListener usageListener = (op, pkg) -> {
+        if (!destroyed && getPackageName().equals(pkg)) {
+            refreshPermissionsNow();
+        }
+    };
 
     private final DisplayManager.DisplayListener displayRefreshListener = new DisplayManager.DisplayListener() {
         @Override public void onDisplayAdded(int displayId) {}
@@ -427,6 +427,7 @@ public class LtpoEngineService extends Service {
             } else if (PowerManager.ACTION_POWER_SAVE_MODE_CHANGED.equals(action)) {
                 boolean ps = isDevicePowerSaveMode();
                 powerSaveMode = ps;
+                if (ps) detachPillOverlay();
                 if (engineHandler != null && cfg.enabled) {
                     engineHandler.removeCallbacks(loopRunnable);
                     engineHandler.post(() -> {
@@ -479,6 +480,7 @@ public class LtpoEngineService extends Service {
 
         fgStarted = startAsForeground();
         if (!fgStarted) {
+            Prefs.setEnabled(this, false);
             stopSelf();
             return;
         }
@@ -494,9 +496,12 @@ public class LtpoEngineService extends Service {
             registerReceiver(screenReceiver, filter);
         }
         registerDisplayRefreshListener();
+        try {
+            appOpsManager.startWatchingMode(AppOpsManager.OPSTR_GET_USAGE_STATS, getPackageName(), usageListener);
+        } catch (RuntimeException ignored) { /* periodic permission check remains active */ }
 
         if (DEBUG_LOG) {
-            Log.i(TAG, "LtpoEngineService v2.1 created; interactive=" + screenOn
+            Log.i(TAG, "LtpoEngineService created; interactive=" + screenOn
                     + " vrr=" + OplusVrrBridge.isAvailable()
                     + " dump=" + PowerActivityProbe.hasDumpPermission(this)
                     + " screenmode=" + OplusRateBridge.isServiceReachable());
@@ -530,6 +535,7 @@ public class LtpoEngineService extends Service {
         destroyed = true;
         sInstance = null;
         unregisterDisplayRefreshListener();
+        try { appOpsManager.stopWatchingMode(usageListener); } catch (RuntimeException ignored) {}
         unregisterBrightnessObserver();
         if (fgStarted) {
             try { unregisterReceiver(screenReceiver); } catch (Throwable ignored) {}
@@ -544,7 +550,7 @@ public class LtpoEngineService extends Service {
         }
         detachPillOverlay();
         synchronized (rateLock) {
-            OplusRateBridge.releaseDisplayRateStatus(displayToken);
+            if (!vote.release()) Log.w(TAG, "Unconfirmed release on shutdown");
             isHolding = false;
             heldRateId = 0;
             pendingRelease = false;
@@ -586,9 +592,9 @@ public class LtpoEngineService extends Service {
     @Override
     protected void dump(FileDescriptor fd, PrintWriter pw, String[] args) {
         Config c = cfg;
-        pw.println("LTPO 165 Engine v2.2.0");
-        pw.println("  state=" + currentState + " holding=" + isHolding
-                + " heldRateId=" + heldRateId + " voteMode=" + OplusRateBridge.getActiveModeLabel()
+        pw.println("LTPO 165 Engine v2.3.0");
+        pw.println("  state=" + currentState + " holding=" + isHolding + " pendingRelease=" + pendingRelease
+                + " heldRateId=" + heldRateId + " voteMode=" + vote.describe()
                 + " displayListener=" + displayListenerRegistered + " pushEvents=" + displayRefreshEvents);
         pw.println("  enabled=" + (c != null && c.enabled) + " peakHz=" + (c != null ? Prefs.rateIdToHz(c.peakRateId) : 0)
                 + " idleMs=" + (c != null ? c.idleMs : 0) + " allApps=" + (c != null && c.allApps)
@@ -621,11 +627,15 @@ public class LtpoEngineService extends Service {
         PowerActivityProbe.invalidatePermissionCache();
         if (engineHandler == null || destroyed) return;
         engineHandler.post(() -> {
-            if (destroyed) return;
+            if (destroyed || !cfg.enabled) return;
             lastUsageCheckMs = -APP_OPS_CACHE_TTL_MS;
             refreshForegroundAppIfPermitted(true, true, 0L);
             recomputePkgFlags();
             syncDesiredPill(cfg);
+            if (screenOn && cfg.enabled && !powerSaveMode && (pkgIsPayment || !pkgIsEligible)) {
+                releaseHold(State.SKIPPED_APP, "usage-refresh");
+                if (!isKeyguardLocked()) scheduleLoop(cfg.showPill ? POLL_PILL_WATCH_MS : 1_000L);
+            }
             notifyListeners();
         });
     }
@@ -668,6 +678,7 @@ public class LtpoEngineService extends Service {
                 return;
             }
             if (powerSaveMode) {
+                mainHandler.post(detachPillRunnable);
                 releaseHold(State.PARKED_LTPO, "battery-saver");
                 return;
             }
@@ -1032,12 +1043,11 @@ public class LtpoEngineService extends Service {
             seenHighHzPkgs.add(currentPkg);
         }
 
-        // Case 1: ColorOS TouchIdle engaged (renderHz <= 65 Hz -> panel idling at 1 Hz LTPO)
+        // Case 1: low render rate is a hint about idleness, not panel telemetry.
         if (renderHz > 0f && renderHz <= TOUCH_IDLE_MAX_HZ) {
             sawTouchIdle = true;
             parked120GpuDumpBackoffMs = 200L;
-            // For 120 Hz-capable apps (95%+ of apps), ColorOS's kernel touch driver ALWAYS jumps
-            // 60 -> 120 Hz on touch — so perform ZERO oiface and ZERO power.dump calls while parked!
+            // Prefer the VRR edge for apps previously seen at a high render rate.
             boolean is60HzCappedApp = !currentPkg.isEmpty() && !seenHighHzPkgs.contains(currentPkg);
             if (precision && is60HzCappedApp && renderHz >= 58f && (nowMs - last60HzGpuMs) >= 70L) {
                 last60HzGpuMs = nowMs;
@@ -1068,9 +1078,8 @@ public class LtpoEngineService extends Service {
         if (sawTouchIdle && renderHz >= TOUCH_WAKE_MIN_HZ) {
             sawTouchIdle = false;
             if (nowMs >= falseWakeCooldownUntilMs) {
-                // Zero-lag speculative boost: hold 165 Hz IMMEDIATELY (0.3 ms) on touch-wake,
-                // then verify PowerManager + UsageStats 65 ms later while already gliding at 165 Hz!
-                if (isLauncherOrSearch(currentPkg) && !checkAppEligibleBeforeWake()) {
+                // Refresh app eligibility before the vote. Input verification can follow later.
+                if (lastUsageAllowed && !checkAppEligibleBeforeWake()) {
                     return 1_000L;
                 }
                 boostNowSpeculative("vrr-touch", nowMs, c.idleMs);
@@ -1104,7 +1113,7 @@ public class LtpoEngineService extends Service {
                 // Instant re-touch during the 0-3.5s post-release window: GPU rose from idle ->
                 // boost speculatively immediately (0 ms power.dump wait!), verified 65 ms later!
                 sawLowGpuWhileParked = false;
-                if (isLauncherOrSearch(currentPkg) && !checkAppEligibleBeforeWake()) {
+                if (lastUsageAllowed && !checkAppEligibleBeforeWake()) {
                     return 1_000L;
                 }
                 boostNowSpeculative("gpu-touch", nowMs, c.idleMs);
@@ -1311,10 +1320,16 @@ public class LtpoEngineService extends Service {
     private void acquireHold(int rateId, State nextState, String reason) {
         boolean changed;
         synchronized (rateLock) {
-            if (destroyed) return;
+            if (destroyed || !cfg.enabled || !screenOn || powerSaveMode || isKeyguardLocked()) return;
+            if (SystemClock.uptimeMillis() < holdFailCooldownUntilMs) return;
+            if (pendingRelease) {
+                // Never overwrite an unconfirmed vote with a second one.
+                if (releaseRetryCount == 0) attemptReleaseTokenLocked();
+                if (pendingRelease) return;
+            }
             boolean rateChanged = !isHolding || heldRateId != rateId;
             if (rateChanged) {
-                boolean ok = OplusRateBridge.holdDisplayRate(rateId, displayToken, true);
+                boolean ok = vote.hold(rateId);
                 if (ok) {
                     isHolding = true;
                     heldRateId = rateId;
@@ -1329,7 +1344,12 @@ public class LtpoEngineService extends Service {
                     if (DEBUG_LOG) Log.d(TAG, "HOLD rateId=" + rateId + " reason=" + reason);
                 } else {
                     holdFailCooldownUntilMs = SystemClock.uptimeMillis() + HOLD_FAIL_COOLDOWN_MS;
-                    if (!isHolding) currentState = State.PARKED_LTPO;
+                    if (!isHolding) {
+                        currentState = State.PARKED_LTPO;
+                        // The request may have reached the service even if its reply was lost.
+                        attemptReleaseTokenLocked();
+                        scheduleReleaseRetry();
+                    }
                     lastTrigger = "hold-failed";
                     changed = true;
                     recordTransition(currentState, "hold-failed");
@@ -1352,7 +1372,7 @@ public class LtpoEngineService extends Service {
         boolean needNotify;
         synchronized (rateLock) {
             boolean wasHolding = isHolding;
-            needNotify = wasHolding || currentState != nextState;
+            needNotify = wasHolding || pendingRelease || currentState != nextState;
             isHolding = false;
             heldRateId = 0;
             lastTrigger = reason;
@@ -1371,14 +1391,18 @@ public class LtpoEngineService extends Service {
             }
             if (needNotify) recordTransition(nextState, reason);
         }
+        scheduleReleaseRetry();
+        if (needNotify) {
+            postUpdatePillIfVisible();
+            notifyListeners();
+        }
+    }
+
+    private void scheduleReleaseRetry() {
         if (pendingRelease && engineHandler != null && !destroyed) {
             releaseRetryCount = 1;
             engineHandler.removeCallbacks(retryReleaseRunnable);
             engineHandler.postDelayed(retryReleaseRunnable, 500L);
-        }
-        if (needNotify) {
-            postUpdatePillIfVisible();
-            notifyListeners();
         }
     }
 
@@ -1398,19 +1422,18 @@ public class LtpoEngineService extends Service {
     }
 
     private void attemptReleaseTokenLocked() {
-        int res = OplusRateBridge.releaseDisplayRateStatus(displayToken);
-        if (res >= OplusRateBridge.RESULT_REFUSED) {
+        if (vote.release()) {
             pendingRelease = false;
             releaseRetryCount = 0;
-            if (DEBUG_LOG) Log.d(TAG, "RELEASE -> stock LTPO res=" + res);
+            if (DEBUG_LOG) Log.d(TAG, "RELEASE -> stock LTPO");
         } else {
             pendingRelease = true;
-            Log.w(TAG, "RELEASE IPC error; scheduling retry");
+            Log.w(TAG, "Display release unconfirmed");
         }
     }
 
     private boolean refreshForegroundAppIfPermitted(boolean bypassThrottle, boolean fullScan, long minIntervalMs) {
-        if (usageStats == null) return false;
+        if (usageStats == null) return forgetForeground();
         long now = SystemClock.uptimeMillis();
         if (fullScan || (now - lastUsageCheckMs) >= APP_OPS_CACHE_TTL_MS) {
             lastUsageAllowed = checkUsageAccess(appOpsManager, getPackageName());
@@ -1418,12 +1441,7 @@ public class LtpoEngineService extends Service {
         }
         if (!lastUsageAllowed) {
             paymentTracker.clear();
-            if (!currentPkg.isEmpty()) {
-                currentPkg = "";
-                recomputePkgFlags();
-                return true;
-            }
-            return false;
+            return forgetForeground() || pkgIsPayment;
         }
         if (!bypassThrottle && (now - lastUsagePollMs) < minIntervalMs) return false;
         lastUsagePollMs = now;
@@ -1436,24 +1454,19 @@ public class LtpoEngineService extends Service {
                 start = Math.max(end - 12_000L, lastUsageQueryEndWallMs - 1_000L);
             }
             if (start >= end) start = end - 12_000L; // guard backward NTP wall-clock jump
-            lastUsageQueryEndWallMs = end;
-
             UsageEvents events = usageStats.queryEvents(start, end);
+            if (events == null) return forgetForeground();
+            lastUsageQueryEndWallMs = end;
             String latest = null;
             boolean paymentChanged = false;
             boolean hadPaymentBefore = paymentTracker.hasActivePaymentActivity();
-            while (events != null && events.hasNextEvent()) {
+            while (events.hasNextEvent()) {
                 events.getNextEvent(reuseEvent);
                 int t = reuseEvent.getEventType();
                 String p = reuseEvent.getPackageName();
                 if (p == null || p.isEmpty()) continue;
-                if (t == UsageEvents.Event.ACTIVITY_RESUMED || t == UsageEvents.Event.MOVE_TO_FOREGROUND) {
-                    latest = p;
-                    paymentTracker.onResumed(p, reuseEvent.getClassName(), reuseEvent.getTimeStamp());
-                } else if (t == UsageEvents.Event.ACTIVITY_STOPPED
-                        || t == UsageEvents.Event.MOVE_TO_BACKGROUND) {
-                    paymentTracker.onStopped(p, reuseEvent.getClassName(), reuseEvent.getTimeStamp());
-                }
+                if (t == UsageEvents.Event.ACTIVITY_RESUMED) latest = p;
+                paymentTracker.onEvent(t, p, reuseEvent.getClassName(), reuseEvent.getTimeStamp());
             }
             paymentChanged = (paymentTracker.hasActivePaymentActivity() != hadPaymentBefore);
 
@@ -1474,26 +1487,24 @@ public class LtpoEngineService extends Service {
             boolean pkgChanged = (latest != null && !latest.equals(currentPkg));
             if (pkgChanged) currentPkg = latest;
             return pkgChanged || paymentChanged;
-        } catch (Throwable ignored) {}
-        return false;
+        } catch (RuntimeException ignored) {
+            return forgetForeground();
+        }
+    }
+
+    private boolean forgetForeground() {
+        boolean changed = !currentPkg.isEmpty();
+        currentPkg = "";
+        lastUsageQueryEndWallMs = 0;
+        return changed;
     }
 
     private void recomputePkgFlags() {
         Config c = cfg;
         String pkg = currentPkg;
         pkgIsPayment = Prefs.isPaymentPackage(pkg) || paymentTracker.hasActivePaymentActivity();
-        if (pkg == null || pkg.isEmpty()) {
-            pkgIsEligible = c.allApps;
-            pkgIsGame = false;
-            return;
-        }
-        if (pkgIsPayment || (c.skipCamera && Prefs.isCameraPackage(pkg))) {
-            pkgIsEligible = false;
-        } else if (c.allApps) {
-            pkgIsEligible = !c.excludedApps.contains(pkg);
-        } else {
-            pkgIsEligible = pkg.equals(getPackageName()) || c.armedApps.contains(pkg);
-        }
+        pkgIsEligible = Prefs.eligible(pkg, getPackageName(), pkgIsPayment, c.skipCamera,
+                c.allApps, c.excludedApps, c.armedApps);
         pkgIsGame = c.neverParkGames && isGamePackage(pkg);
     }
 
@@ -1558,7 +1569,7 @@ public class LtpoEngineService extends Service {
     }
 
     private void syncDesiredPill(Config c) {
-        boolean wantPill = c.showPill && c.enabled && screenOn
+        boolean wantPill = c.showPill && c.enabled && screenOn && !powerSaveMode
                 && lastUsageAllowed && !pkgIsPayment
                 && !currentPkg.isEmpty() && !isKeyguardLocked();
         if (wantPill && statusPillView == null) {
@@ -1573,7 +1584,7 @@ public class LtpoEngineService extends Service {
             if (Build.VERSION.SDK_INT >= 26) {
                 NotificationChannel ch = new NotificationChannel(
                         CHANNEL_ID, "LTPO 165 Engine", NotificationManager.IMPORTANCE_MIN);
-                ch.setDescription("Zero-Accessibility, zero-overlay dynamic 165 Hz to 1 Hz LTPO controller.");
+                ch.setDescription("Dynamic refresh controller for ColorOS.");
                 ch.setShowBadge(false);
                 NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
                 if (nm != null) nm.createNotificationChannel(ch);
@@ -1603,8 +1614,8 @@ public class LtpoEngineService extends Service {
                 ? new Notification.Builder(this, CHANNEL_ID)
                 : new Notification.Builder(this);
         return b.setSmallIcon(R.drawable.ic_tile)
-                .setContentTitle(c.enabled ? ("LTPO " + hz + " active") : "LTPO 165 paused")
-                .setContentText(c.enabled ? (hz + " Hz active \u00B7 1 Hz LTPO idle") : "Tap to resume")
+                .setContentTitle(c.enabled ? "Dynamic refresh on" : "LTPO 165 paused")
+                .setContentText(c.enabled ? (hz + " Hz peak · System refresh when idle") : "Tap to resume")
                 .setOngoing(true)
                 .setContentIntent(pi)
                 .build();
@@ -1631,7 +1642,7 @@ public class LtpoEngineService extends Service {
     private void syncPillOverlay() {
         if (destroyed) return;
         Config c = cfg;
-        if (c.showPill && c.enabled && screenOn
+        if (c.showPill && c.enabled && screenOn && !powerSaveMode
                 && !isKeyguardLocked()
                 && Settings.canDrawOverlays(this)
                 && hasUsageAccess(this)
@@ -1694,7 +1705,7 @@ public class LtpoEngineService extends Service {
         if (destroyed) return;
         TextView tv = statusPillView;
         if (tv == null) return;
-        int hz = Prefs.rateIdToHz(cfg.peakRateId);
+        int hz = Prefs.rateIdToHz(heldRateId != 0 ? heldRateId : cfg.peakRateId);
         boolean light = Appearance.light(this);
         String text;
         switch (currentState) {
@@ -1705,6 +1716,7 @@ public class LtpoEngineService extends Service {
             case DIM_GUARD: text = "DIM"; break;
             default: text = "OFF";
         }
+        if (pendingRelease) text = "RETRY";
         // State-only redraw: never wake SurfaceFlinger while idle.
         if (text.contentEquals(tv.getText()) && Boolean.valueOf(light).equals(tv.getTag())) return;
         Appearance colors = new Appearance(light);
@@ -1748,6 +1760,7 @@ public class LtpoEngineService extends Service {
     }
 
     public State getCurrentState() { return currentState; }
+    public boolean isReleasePending() { return pendingRelease; }
     public boolean isHolding() { return isHolding; }
     public String getCurrentPkg() { return currentPkg; }
     public String getLastTrigger() { return lastTrigger; }

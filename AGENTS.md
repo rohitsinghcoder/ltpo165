@@ -27,7 +27,7 @@ adb -s "${ADB_DEV:-127.0.0.1:35559}" install -r build/LTPO165-*.apk
   - Default alias: `ltpo165`, default password: `android` (overridable via `LTPO165_KEYSTORE_PASS`, `LTPO165_KEY_ALIAS`, `LTPO165_KEY_PASS`).
   - **NEVER commit any `*.keystore` or `*.jks` file to git** (blocked in `.gitignore`).
 - **GitHub Actions CI Secrets:** `KEYSTORE_BASE64`, `KEYSTORE_PASS`, `KEY_ALIAS`, `KEY_PASS`.
-  - Every push to `main` builds & uploads a signed APK artifact; pushing tag `vX.Y.Z` publishes a signed GitHub Release.
+  - Every push to `main` builds & uploads a signed APK artifact; pushing tag `vX.Y.Z` publishes a signed GitHub Release after checking the tag and signing certificate.
 
 ### Termux ARM64 Toolchain Notes
 - `aapt2`: native ARM64 `/data/data/com.termux/files/usr/bin/aapt2` (SDK's `aapt2` is x86_64).
@@ -37,16 +37,16 @@ adb -s "${ADB_DEV:-127.0.0.1:35559}" install -r build/LTPO165-*.apk
 
 ---
 
-## 2. Architecture Map (v2.0.0)
+## 2. Architecture Map (v2.3.0)
 
 ### Core Engine (Zero Accessibility, Zero Overlay Required, Zero Choreographer)
 | File | Responsibility |
 |---|---|
-| `src/com/ltpo165/app/LtpoEngineService.java` | Foreground `specialUse` service running a single `THREAD_PRIORITY_BACKGROUND` `HandlerThread` state machine. Combines ColorOS VRR (`OplusVrrBridge`), optional Precision input timing (`PowerActivityProbe`), GPU motion (`OplusOifaceBridge`), incremental `UsageStats`, conditional `ContentObserver` brightness tracking, immutable `Config` snapshots, `pendingRelease` retries, and `stopSelf()` when Master is OFF. |
-| `src/com/ltpo165/app/OplusRateBridge.java` | Cached binder bridge to `oplusscreenmode` (`tx 13` `requestRefreshRateWithToken`, `tx 12` `requestGameRefreshRate`) with single-retry transport resilience. |
+| `src/com/ltpo165/app/LtpoEngineService.java` | Foreground `specialUse` service running a single `THREAD_PRIORITY_DEFAULT` `HandlerThread` state machine. Combines ColorOS VRR (`OplusVrrBridge`), optional Precision input timing (`PowerActivityProbe`), GPU motion (`OplusOifaceBridge`), incremental `UsageStats`, conditional `ContentObserver` brightness tracking, immutable `Config` snapshots, `pendingRelease` retries, and `stopSelf()` when Master is OFF. |
+| `src/com/ltpo165/app/OplusRateBridge.java` | Cached binder bridge to `oplusscreenmode` (tx 16 and tx 13). `DisplayVote.java` keeps each token on its original route until release is confirmed. |
 | `src/com/ltpo165/app/OplusVrrBridge.java` | Zero-permission bridge to `oplus_vrr_service` (`tx 69` `getRefreshRateInfo()` → `<reason>_<renderHz>_<modeHz>`) with zero-allocation inline ASCII float parser and cooldown circuit-breaker. |
 | `src/com/ltpo165/app/OplusOifaceBridge.java` | Zero-permission bridge to `oplusoiface` (`tx 863` `getGpuLoad()`) with cooldown circuit-breaker. |
-| `src/com/ltpo165/app/PowerActivityProbe.java` | Zero-String-allocation raw-byte scanner over `IBinder.dumpAsync("power")` + `Os.poll` (300 ms hard timeout, zero helper threads) reading `mLastUserActivityTime(excludingAttention)` when one-time `DUMP` is granted. |
+| `src/com/ltpo165/app/PowerActivityProbe.java` | Zero-String-allocation raw-byte scanner over `IBinder.dumpAsync("power")` + `Os.poll` (600 ms read timeout, zero helper threads) reading `mLastUserActivityTime(excludingAttention)` when one-time `DUMP` is granted. |
 | `src/com/ltpo165/app/Prefs.java` | SharedPreferences wrapper + O(1) banking/UPI payment app exclusion set (GPay, PhonePe, Paytm, Axis, HDFC, SBI, ICICI, Kotak, etc.) + camera detection. |
 | `src/com/ltpo165/app/BootReceiver.java` | Auto-starts engine on `BOOT_COMPLETED` and `MY_PACKAGE_REPLACED` when enabled. |
 | `src/com/ltpo165/app/LtpoTileService.java` | Quick Settings tile with instant 1-tap ON/OFF toggle and FGS failure safety. |
@@ -56,7 +56,7 @@ adb -s "${ADB_DEV:-127.0.0.1:35559}" install -r build/LTPO165-*.apk
 |---|---|
 | `src/com/ltpo165/app/Ui.java` | Base Activity: edge-to-edge `WindowInsets`, custom animated `Toggle`, `Choices` segmented control, ripple cards, theme recreation. |
 | `src/com/ltpo165/app/Appearance.java` | Dark / Light / System color tokens shared by Activities and the optional floating pill. |
-| `src/com/ltpo165/app/Ribbon.java` | Static curved ribbon art for hero card (rebuilt only on resize, never on a timer). |
+| `src/com/ltpo165/app/Ribbon.java` | Static folded dial artwork for hero card (rebuilt only on resize, never on a timer). |
 | `src/com/ltpo165/app/Controller.java` | Clean UI ↔ `LtpoEngineService` facade using multi-listener `addListener`/`removeListener`. |
 | `src/com/ltpo165/app/MainActivity.java` | Hero dashboard, Peak rate, Idle delay, App rules link, optional Floating indicator (requires Overlay + Usage Access), Low light guard, Motion test link. |
 | `src/com/ltpo165/app/AppsActivity.java` | Scope selector (`All apps` / `Selected only`), app list count, Hold peak in games, Skip camera. |

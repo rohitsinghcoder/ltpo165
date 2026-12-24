@@ -24,25 +24,26 @@ final class Appearance {
 
     final boolean light;
     final int page, panel, well, ink, secondary, accent, divider, ripple, icon, hero;
-    final int switchOff, switchOn, pillBackground, pillBorder, idle, dim;
+    final int selection, switchOff, switchOn, pillBackground, pillBorder, idle, dim;
 
     Appearance(boolean light) {
         this.light = light;
-        page = light ? 0xfff3f3f5 : 0xff0a0a0b;
-        panel = light ? 0xffffffff : 0xff1a1a1d;
-        well = light ? 0xffeeeef1 : 0xff101012;
-        ink = light ? 0xff17171a : 0xfffaf9f7;
-        secondary = light ? 0xff5b5b64 : 0xffaeafb6;
-        accent = light ? 0xffbd3915 : 0xffff7049;
-        divider = light ? 0x1b111119 : 0x19ffffff;
-        ripple = light ? 0x17000000 : 0x24ffffff;
-        icon = light ? 0xff39393f : 0xffe0dfe3;
-        hero = light ? 0xfffffdfa : 0xff1f1f22;
-        switchOff = light ? 0xff87878f : 0xff515158;
-        switchOn = light ? 0xffdc441a : 0xffff6036;
-        pillBackground = light ? 0xfffffaf6 : 0xff17171a;
+        page = light ? 0xfff5f4f0 : 0xff101110;
+        panel = light ? 0xfffffefa : 0xff1c1d1c;
+        well = light ? 0xffefeee9 : 0xff131413;
+        selection = light ? 0xffffffff : 0xff373835;
+        ink = light ? 0xff21221f : 0xfff4f3ed;
+        secondary = light ? 0xff66665f : 0xffafb0aa;
+        accent = light ? 0xffaf431b : 0xffff9469;
+        divider = light ? 0x2029251e : 0x1cfff9ed;
+        ripple = light ? 0x14000000 : 0x1affffff;
+        icon = light ? 0xff51524c : 0xffc5c6bf;
+        hero = light ? 0xfffffbf3 : 0xff21201e;
+        switchOff = light ? 0xff898981 : 0xff5c5d58;
+        switchOn = light ? 0xffcd5124 : 0xfff57644;
+        pillBackground = light ? 0xfffffaf6 : 0xff171815;
         pillBorder = light ? 0x44201d1a : 0x48ffffff;
-        idle = light ? 0xff006c49 : 0xff65d9a2;
+        idle = light ? 0xff16704d : 0xff84d7ad;
         dim = light ? 0xff245ba9 : 0xff92bcff;
     }
 }

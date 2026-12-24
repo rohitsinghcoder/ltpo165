@@ -186,6 +186,14 @@ public final class Prefs {
         sp(ctx).edit().putStringSet(KEY_EXCLUDED_APPS, new HashSet<>(pkgs)).apply();
     }
 
+    static boolean eligible(String pkg, String self, boolean payment, boolean skipCamera,
+                            boolean allApps, Set<String> excluded, Set<String> selected) {
+        if (payment || (skipCamera && isCameraPackage(pkg))) return false;
+        // If Usage Access disappears, never silently bypass a user-defined restriction.
+        if (pkg == null || pkg.isEmpty()) return allApps && excluded.isEmpty();
+        return allApps ? !excluded.contains(pkg) : pkg.equals(self) || selected.contains(pkg);
+    }
+
     public static boolean isCameraPackage(String pkg) {
         if (pkg == null || pkg.isEmpty()) return false;
         return pkg.equals("com.oplus.camera")

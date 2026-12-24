@@ -46,7 +46,7 @@ public class LtpoTileService extends TileService {
         if (enabled && running) {
             tile.setState(Tile.STATE_ACTIVE);
             if (Build.VERSION.SDK_INT >= 29) {
-                tile.setSubtitle(peakHz + "Hz \u2194 1Hz");
+                tile.setSubtitle(peakHz + " Hz peak");
             }
         } else if (enabled) {
             tile.setState(Tile.STATE_INACTIVE);
@@ -56,7 +56,7 @@ public class LtpoTileService extends TileService {
         } else {
             tile.setState(Tile.STATE_INACTIVE);
             if (Build.VERSION.SDK_INT >= 29) {
-                tile.setSubtitle("Off (Stock)");
+                tile.setSubtitle("System refresh");
             }
         }
         tile.updateTile();

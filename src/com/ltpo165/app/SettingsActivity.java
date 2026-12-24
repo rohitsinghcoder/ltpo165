@@ -18,28 +18,23 @@ public class SettingsActivity extends Ui {
         super.onCreate(saved);
         page("Settings");
         scroll();
-        LinearLayout theme = panel();
-        theme.setPadding(dp(16), dp(16), dp(16), dp(16));
-        theme.addView(label("Appearance", 18, palette.ink, true));
-        gap(theme, 12);
-        theme.addView(new Choices(new String[]{"Dark", "Light", "System"}, Appearance.mode(this), mode -> {
+        section("Appearance");
+        body.addView(new Choices(new String[]{"Dark", "Light", "System"}, Appearance.mode(this), mode -> {
             Appearance.save(this, mode);
             Controller.appearanceChanged();
             if (palette.light != Appearance.light(this)) recreate();
         }), full());
-        gap(body, 16);
+        section("System");
         LinearLayout setup = panel();
         access = link(setup, R.drawable.ic_overlay, "Usage access", "Apply rules to specific apps",
                 v -> Controller.usageSettings(this));
-        divider(setup, 58);
-        link(setup, R.drawable.ic_tileadd, "Quick Settings tile", "Switch refresh modes from the shade",
+        divider(setup, 52);
+        link(setup, R.drawable.ic_tileadd, "Quick Settings tile", "Turn dynamic refresh on or off",
                 v -> addTile());
-        gap(body, 18);
+        section("Current session");
         LinearLayout session = panel();
         session.setPadding(dp(20), dp(20), dp(20), dp(20));
-        session.addView(label("Controller status", 18, palette.ink, true));
-        gap(session, 12);
-        state = label("", 16, palette.accent, true);
+        state = label("", 18, palette.accent, true);
         session.addView(state);
         gap(session, 8);
         stats = label("", 14, palette.secondary, false);
@@ -53,17 +48,32 @@ public class SettingsActivity extends Ui {
         session.addView(inputMode);
         precisionCard = panel();
         ((LinearLayout.LayoutParams) precisionCard.getLayoutParams()).topMargin = dp(16);
-        precisionCard.setPadding(dp(20), dp(16), dp(20), dp(16));
-        precisionCard.addView(label("Precision mode", 17, palette.ink, true));
-        gap(precisionCard, 8);
-        precisionCard.addView(label("Optional. ColorOS VRR works without setup. For continuous drag and low-light touch precision, temporarily enable \"Disable system optimisation\" (or \"Disable permission monitoring\" on older ColorOS) in Developer Options, run once via ADB, then turn it and Developer Options back off for banking apps:", 14, palette.secondary, false));
-        gap(precisionCard, 12);
+        LinearLayout steps = column();
+        steps.setPadding(dp(18), 0, dp(18), dp(18));
+        steps.setVisibility(android.view.View.GONE);
+        LinearLayout disclosure = item(precisionCard, R.drawable.ic_motion, "Precision mode",
+                "Optional input timing via ADB");
+        android.widget.ImageView arrow = icon(R.drawable.ic_chevron, palette.secondary);
+        disclosure.addView(arrow, dp(18), dp(18));
+        action(disclosure, 0, 0, v -> {
+            boolean open = steps.getVisibility() == android.view.View.VISIBLE;
+            steps.setVisibility(open ? android.view.View.GONE : android.view.View.VISIBLE);
+            arrow.setRotation(open ? 0 : 90);
+        });
+        precisionCard.addView(steps, full());
+        steps.addView(label("The default mode needs no setup. Precision mode reads system diagnostics to detect long drags. DUMP grants broad diagnostic access. Only grant it if you trust this build.", 14, palette.secondary, false));
+        gap(steps, 12);
+        steps.addView(label("From an authorized ADB connection, run", 14, palette.secondary, false));
+        gap(steps, 8);
         TextView command = label("adb shell pm grant com.ltpo165.app android.permission.DUMP", 13, palette.ink, false);
         command.setTypeface(android.graphics.Typeface.MONOSPACE);
         command.setTextIsSelectable(true);
-        precisionCard.addView(command);
-        gap(body, 14);
-        note(body, "On touch, LTPO 165 requests your peak rate. After the idle delay, ColorOS takes over and can go as low as 1 Hz. The floating indicator shows the controller state.");
+        command.setBackground(fill(palette.well, 12));
+        command.setPadding(dp(12), dp(12), dp(12), dp(12));
+        steps.addView(command, full());
+        gap(steps, 10);
+        steps.addView(label("Replace grant with revoke to remove access. Turn debugging off when done.", 14, palette.secondary, false));
+        note(body, "The displayed peak is a request. ColorOS chooses the actual rate and can stay above 1 Hz at low brightness.");
         try {
             note(body, "LTPO 165   /   " + getPackageManager().getPackageInfo(getPackageName(), 0).versionName);
         } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {}

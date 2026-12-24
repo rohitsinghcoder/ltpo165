@@ -16,9 +16,9 @@ public class AppsActivity extends Ui {
         scroll();
         setup = panel();
         link(setup, R.drawable.ic_overlay, "Allow usage access",
-                "App rules need this to identify the active app. You can edit your rules now.",
+                "Required to recognize games, cameras and payment apps.",
                 v -> Controller.usageSettings(this));
-        gap(body, 12);
+        section("Scope");
         scope = new Choices(new String[]{"All apps", "Selected only"}, Prefs.isAllApps(this) ? 0 : 1,
                 index -> {
                     if (index == 1 && !Controller.usage(this)) {
@@ -48,19 +48,20 @@ public class AppsActivity extends Ui {
         r.addView(icon(R.drawable.ic_chevron, palette.secondary), dp(18), dp(18));
         action(r, 0, 0, v -> startActivity(new Intent(this, PickerActivity.class)));
         list.addView(r, full());
-        gap(body, 16);
+        section("Exceptions");
         LinearLayout rules = panel();
-        toggle(rules, R.drawable.ic_game, "Hold peak in games", "Keep boosting while a game is open",
+        toggle(rules, R.drawable.ic_game, "Hold peak in games", "Stay at peak in supported games",
                 Prefs.isNeverParkGames(this), value -> {
                     Prefs.setNeverParkGames(this, value);
                     Controller.changed(this);
                 });
-        divider(rules, 58);
-        toggle(rules, R.drawable.ic_camera, "Skip camera", "Always use system refresh in camera apps",
+        divider(rules, 52);
+        toggle(rules, R.drawable.ic_camera, "Skip camera", "Use system refresh in recognized camera apps",
                 Prefs.isSkipCamera(this), value -> {
                     Prefs.setSkipCamera(this, value);
                     Controller.changed(this);
                 });
+        note(body, "With usage access, LTPO 165 also yields to recognized payment apps. For fewer conflicts, keep the floating indicator off.");
     }
 
     @Override protected void onResume() {

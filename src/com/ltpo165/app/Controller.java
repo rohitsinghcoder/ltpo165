@@ -43,7 +43,7 @@ final class Controller {
 
     static void ensureRunning(Context c) {
         if (Prefs.isEnabled(c) && LtpoEngineService.getInstance() == null) {
-            LtpoEngineService.start(c);
+            startFromUi(c);
         }
     }
 
@@ -55,16 +55,27 @@ final class Controller {
     static void changed(Context c) {
         LtpoEngineService service = LtpoEngineService.getInstance();
         if (service != null) service.onConfigChanged();
-        else if (Prefs.isEnabled(c)) LtpoEngineService.start(c);
+        else if (Prefs.isEnabled(c)) startFromUi(c);
+    }
+
+    private static void startFromUi(Context c) {
+        if (!LtpoEngineService.start(c)) {
+            Prefs.setEnabled(c, false);
+            Toast.makeText(c, "Android blocked startup. Try enabling dynamic refresh again.",
+                    Toast.LENGTH_LONG).show();
+        }
     }
 
     static String state(Context c) {
-        if (!Prefs.isEnabled(c)) return "Off · System default";
         LtpoEngineService service = LtpoEngineService.getInstance();
-        if (service == null) return "Starting";
+        if (service != null && service.isReleasePending()) return "Release pending";
+        if (!Prefs.isEnabled(c)) return "Off · System";
+        if (service == null) return "Waiting for service";
         switch (service.getCurrentState()) {
             case BOOSTED: return "Boost active";
-            case PARKED_LTPO: return "Idle · Auto LTPO";
+            case PARKED_LTPO:
+                if ("hold-failed".equals(service.getLastTrigger())) return "Boost failed";
+                return "System refresh";
             case GAME_HOLD: return "Game boost";
             case SKIPPED_APP: return "App excluded";
             case DIM_GUARD: return "Low light guard";
@@ -82,8 +93,8 @@ final class Controller {
         String scope = Prefs.isAllApps(c)
                 ? "All apps"
                 : ("Selected only (" + Prefs.getArmedApps(c).size() + ")");
-        return service.getSwitchCount() + " rate changes  ·  " + service.getInteractionCount()
-                + " interactions\nLast event  ·  " + service.getLastTrigger()
+        return service.getSwitchCount() + " requests  ·  " + service.getInteractionCount()
+                + " input estimates\nLast event  ·  " + service.getLastTrigger()
                 + "\nScope  ·  " + scope
                 + "\nForeground  ·  " + fg;
     }

@@ -12,8 +12,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  * Zero-permission bridge to ColorOS `oplus_vrr_service` (com.oplus.vrr.IOPlusRefreshRate).
  *
  * `getRefreshRateInfo()` (tx 69 on OnePlus 15 ColorOS 17) returns `"<reason>_<renderHz>_<modeHz>"`,
- * e.g. `"21_60.000000_120.000008"` while ColorOS TouchIdle is engaged (panel idling at 1 Hz)
- * and `"21_120.000000_120.000008"` the instant ColorOS's kernel touchscreen driver wakes the panel.
+ * e.g. `"21_60.000000_120.000008"` during a possible idle period
+ * and `"21_120.000000_120.000008"` after a possible wake.
  *
  * Features:
  * - Zero Accessibility, zero Overlay, zero DUMP required (~0.3 ms binder call).

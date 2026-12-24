@@ -44,6 +44,9 @@ jobs:
             echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/ltpo165.keystore"
             echo "path=$RUNNER_TEMP/ltpo165.keystore" >> "$GITHUB_OUTPUT"
             echo "signed=release" >> "$GITHUB_OUTPUT"
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "Release signing key is missing" >&2
+            exit 1
           else
             echo "signed=ephemeral-debug" >> "$GITHUB_OUTPUT"
           fi
@@ -59,6 +62,13 @@ jobs:
           APK="$(ls build/LTPO165-*.apk | head -n 1)"
           echo "apk_path=$APK" >> "$GITHUB_ENV"
           echo "apk_name=$(basename "$APK")" >> "$GITHUB_ENV"
+
+      - name: Check release version and signing certificate
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          test "$apk_name" = "LTPO165-$GITHUB_REF_NAME.apk"
+          java -jar "$ANDROID_HOME/build-tools/36.0.0/lib/apksigner.jar" verify --print-certs "$apk_path" |
+            grep -Fx 'Signer #1 certificate SHA-256 digest: 93f5609b4ddc550bb522c14b73018649da6850a42a52d6bbb7879b5d052cc468'
 
       - name: Clean up temporary keystore
         if: always()

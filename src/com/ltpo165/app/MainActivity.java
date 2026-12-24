@@ -17,94 +17,102 @@ public class MainActivity extends Ui {
     private TextView rate, status, appSummary;
     private View dot;
     private Toggle master, pill;
-    private boolean pillRequested;
+    private boolean pillRequested, awaitingUsage;
     private LtpoEngineService.StateListener stateListener;
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         pillRequested = saved != null && saved.getBoolean("pillRequested");
+        awaitingUsage = saved != null && saved.getBoolean("awaitingUsage");
         ImageView mark = new ImageView(this);
         mark.setImageResource(R.drawable.ic_mark);
-        header.addView(mark, dp(32), dp(32));
+        header.addView(mark, dp(28), dp(28));
         TextView title = label("LTPO 165", 23, palette.ink, true);
-        title.setPadding(dp(10), 0, 0, 0);
+        title.setPadding(dp(9), 0, 0, 0);
         header.addView(title, weight());
         header.addView(iconButton(R.drawable.ic_settings, "Settings",
                 v -> startActivity(new Intent(this, SettingsActivity.class))));
         scroll();
         hero();
-        gap(body, 14);
+        section("Timing");
         controls();
-        gap(body, 14);
+        section("Preferences");
         LinearLayout rules = panel();
         appSummary = link(rules, R.drawable.ic_apps, "App rules", null,
                 v -> startActivity(new Intent(this, AppsActivity.class)));
-        divider(rules, 58);
+        divider(rules, 52);
         pill = toggle(rules, R.drawable.ic_pill, "Floating indicator", null, false, checked -> {
+            if (checked && !Controller.usage(this)) {
+                awaitingUsage = true;
+                pill.setChecked(false);
+                android.widget.Toast.makeText(this,
+                        "Usage access helps hide the indicator in recognized payment apps.",
+                        android.widget.Toast.LENGTH_LONG).show();
+                Controller.usageSettings(this);
+                return;
+            }
             if (checked && !Settings.canDrawOverlays(this)) {
                 pillRequested = true;
                 pill.setChecked(false);
                 Controller.permission(this, Settings.ACTION_MANAGE_OVERLAY_PERMISSION);
                 return;
             }
-            if (checked && !Controller.usage(this)) {
-                pillRequested = true;
-                pill.setChecked(false);
-                android.widget.Toast.makeText(this,
-                        "Allow Usage access so the indicator auto-hides over banking & UPI apps.",
-                        android.widget.Toast.LENGTH_LONG).show();
-                Controller.usageSettings(this);
-                return;
-            }
             Prefs.setShowPill(this, checked);
             Controller.changed(this);
         });
-        divider(rules, 58);
+        divider(rules, 52);
         toggle(rules, R.drawable.ic_moon, "Low light guard", "Use system refresh when dim",
                 Prefs.isLowBrightGuard(this),
                 checked -> { Prefs.setLowBrightGuard(this, checked); Controller.changed(this); });
-        gap(body, 14);
-        link(panel(), R.drawable.ic_motion, "Motion test", "Swipe to test the idle delay",
+        divider(rules, 52);
+        link(rules, R.drawable.ic_motion, "Motion test", null,
                 v -> startActivity(new Intent(this, MotionActivity.class)));
     }
 
     private void hero() {
         FrameLayout hero = new FrameLayout(this);
-        hero.setBackground(fill(palette.hero, 28));
+        hero.setBackground(surface(palette.hero, 22));
         hero.setClipToOutline(true);
         hero.addView(new Ribbon(this, palette.light), MATCH_PARENT, MATCH_PARENT);
         LinearLayout box = column();
-        box.setPadding(dp(22), dp(12), dp(22), dp(22));
+        box.setPadding(dp(20), dp(10), dp(16), dp(20));
         LinearLayout top = row();
         top.setMinimumHeight(dp(50));
-        top.addView(label("Dynamic refresh", 18, palette.ink, true), weight());
+        top.addView(label("Dynamic refresh", 17, palette.ink, true), weight());
         master = attachToggle(top, "Dynamic refresh", false, checked -> {
             Prefs.setEnabled(this, checked);
             Controller.changed(this);
             update();
         });
         box.addView(top, full());
-        gap(box, 8);
+        gap(box, 4);
         LinearLayout figure = row();
         figure.setGravity(Gravity.BOTTOM);
         rate = label("", 92, palette.ink, false);
-        rate.setLetterSpacing(-.07f);
+        rate.setTypeface(android.graphics.Typeface.create("sans-serif-light", android.graphics.Typeface.NORMAL));
+        rate.setLetterSpacing(-.065f);
         rate.setSingleLine();
         float width = getResources().getConfiguration().screenWidthDp;
-        rate.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, Math.min(92, width * .225f));
+        rate.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, Math.min(82, width * .19f));
         figure.addView(rate, WRAP_CONTENT, WRAP_CONTENT);
-        TextView units = label("Hz", 26, palette.ink, false);
-        units.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, Math.min(26, width * .065f));
-        units.setPadding(dp(10), 0, 0, dp(13));
+        LinearLayout units = column();
+        units.setPadding(dp(8), 0, 0, dp(Math.min(12, width * .028f)));
+        TextView hz = label("Hz", 20, palette.ink, true);
+        hz.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, Math.min(21, width * .05f));
+        units.addView(hz);
+        TextView peak = label("peak", 14, palette.secondary, false);
+        peak.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, Math.min(14, width * .035f));
+        units.addView(peak);
+        units.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         figure.addView(units);
         box.addView(figure);
         gap(box, 6);
         LinearLayout line = row();
         dot = new View(this);
         line.addView(dot, dp(8), dp(8));
-        status = label("", 14, palette.icon, true);
+        status = label("", 14, palette.icon, false);
         status.setPadding(dp(9), 0, 0, 0);
-        // Wrap larger accessibility text before the wave reaches the status line.
+        // Reserve the right half for the dial.
         status.setMaxWidth(dp((Math.min(width - 32, 540) * .51f) - 30));
         line.addView(status);
         box.addView(line);
@@ -126,11 +134,11 @@ public class MainActivity extends Ui {
         if (small) {
             choicesBelow(tuning, rates);
         } else {
-            peak.addView(rates, dp(178), WRAP_CONTENT);
+            peak.addView(rates, dp(168), WRAP_CONTENT);
         }
         divider(tuning, 20);
         LinearLayout idle = item(tuning, R.drawable.ic_timer, "Idle delay", null);
-        idle.setMinimumHeight(dp(54));
+        idle.setMinimumHeight(dp(49));
         int selected = 2;
         for (int i=0; i<DELAYS.length; i++) if (DELAYS[i] == Prefs.getIdleTimeoutMs(this)) selected = i;
         choicesBelow(tuning, new Choices(new String[]{"1 s","1.5 s","2 s","3 s","5 s"}, selected, i -> {
@@ -141,7 +149,7 @@ public class MainActivity extends Ui {
 
     private void choicesBelow(LinearLayout parent, Choices choices) {
         LinearLayout.LayoutParams lp = full();
-        lp.setMargins(dp(16), 0, dp(16), dp(16));
+        lp.setMargins(dp(14), 0, dp(14), dp(14));
         parent.addView(choices, lp);
     }
 
@@ -153,13 +161,18 @@ public class MainActivity extends Ui {
         boolean usage = Controller.usage(this);
         boolean pillAllowed = overlay && usage;
         boolean pillChanged = false;
+        if (awaitingUsage) {
+            awaitingUsage = false;
+            pillRequested = usage;
+            if (usage && !overlay) {
+                Controller.permission(this, Settings.ACTION_MANAGE_OVERLAY_PERMISSION);
+                return;
+            }
+        }
         if (pillRequested && pillAllowed) {
             Prefs.setShowPill(this, true);
             pillChanged = true;
             pillRequested = false;
-        } else if (pillRequested && overlay && !usage) {
-            // Keep pillRequested while guiding user through the second permission step.
-            pill.setChecked(false);
         } else {
             pillRequested = false;
             if (Prefs.isShowPill(this) && !pillAllowed) {
@@ -187,13 +200,14 @@ public class MainActivity extends Ui {
 
     @Override protected void onSaveInstanceState(Bundle out) {
         out.putBoolean("pillRequested", pillRequested);
+        out.putBoolean("awaitingUsage", awaitingUsage);
         super.onSaveInstanceState(out);
     }
 
     private void showRate() {
         String hz = String.valueOf(Prefs.rateIdToHz(Prefs.getPeakRateId(this)));
         rate.setText(hz);
-        rate.setContentDescription("Peak rate " + hz);
+        rate.setContentDescription("Peak rate " + hz + " hertz");
     }
 
     @Override protected void onPause() {
@@ -209,7 +223,10 @@ public class MainActivity extends Ui {
         String text = Controller.state(this);
         if (!text.contentEquals(status.getText())) {
             status.setText(text);
-            dot.setBackground(fill(on ? palette.accent : palette.secondary, 4));
+            LtpoEngineService engine = LtpoEngineService.getInstance();
+            boolean active = on && engine != null && engine.isHolding();
+            dot.setBackground(fill(active ? palette.accent : on && engine != null
+                    ? palette.idle : palette.secondary, 4));
         }
     }
 }

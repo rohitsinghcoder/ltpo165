@@ -18,6 +18,8 @@ cat > "$OUT/src/com/ltpo165/app/EngineUnitTests.java" << 'JAVA'
 package com.ltpo165.app;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Set;
+import android.app.usage.UsageEvents;
 
 public final class EngineUnitTests {
     private static int passed = 0;
@@ -143,12 +145,76 @@ public final class EngineUnitTests {
         pt.clear();
         check(!pt.hasActivePaymentActivity(), "clear resets on screen-off");
 
+        // Resume, pause (still visible under a dialog), then disappear.
+        pt.onEvent(UsageEvents.Event.ACTIVITY_RESUMED, "com.axis.mobile", "Pay", 4000L);
+        pt.onEvent(UsageEvents.Event.ACTIVITY_PAUSED, "com.axis.mobile", "Pay", 4100L);
+        pt.onEvent(UsageEvents.Event.ACTIVITY_RESUMED, "com.android.systemui", "Auth", 4200L);
+        check(pt.hasActivePaymentActivity(), "pause is not proof of invisibility");
+        pt.onEvent(UsageEvents.Event.ACTIVITY_STOPPED, "com.axis.mobile", "Pay", 4300L);
+        check(!pt.hasActivePaymentActivity(), "stop clears visible guard");
+        pt.onEvent(UsageEvents.Event.ACTIVITY_RESUMED, "com.axis.mobile", "Pay", 4000L);
+        check(!pt.hasActivePaymentActivity(), "overlap remains idempotent");
+
+        Set<String> none = Set.of(), camera = Set.of("com.oplus.camera");
+        check(Prefs.eligible("", "self", false, true, true, none, none), "unrestricted without usage");
+        check(!Prefs.eligible("", "self", false, true, true, camera, none), "honor exclusions without usage");
+        check(!Prefs.eligible("", "self", false, false, false, none, none), "selected needs usage");
+        check(Prefs.eligible("self", "self", false, true, false, none, none), "test app");
+        check(!Prefs.eligible("com.oplus.camera", "self", false, true, false, none, camera), "skip priority");
+        check(Prefs.eligible("com.oplus.camera", "self", false, false, false, none, camera), "camera allowed");
+        check(!Prefs.eligible("other", "self", true, false, true, none, none), "payment overlay wins");
+
+        class FakeTransport implements DisplayVote.Transport {
+            int highResult = 1, standardResult = 1;
+            String calls = "";
+            public int request(boolean high, boolean enable, int rate) {
+                calls += (high ? "H" : "S") + (enable ? rate : "-");
+                return high ? highResult : standardResult;
+            }
+        }
+        FakeTransport fake = new FakeTransport();
+        DisplayVote vote = new DisplayVote(fake);
+        check(vote.release() && fake.calls.isEmpty(), "no unknown vote released");
+        check(vote.hold(7), "high priority hold");
+        fake.highResult = -1;
+        check(!vote.hold(4) && fake.calls.equals("H7H4"), "failed in-place change keeps route");
+        check(!vote.release(), "IPC failure needs retry");
+        fake.highResult = 0;
+        check(!vote.release(), "refusal needs retry");
+        fake.highResult = 1;
+        check(vote.release() && fake.calls.equals("H7H4H-H-H-"), "release retries same route");
+        fake.calls = "";
+        fake.highResult = 0;
+        check(vote.hold(7) && fake.calls.equals("H7S7"), "denial falls back");
+        check(vote.hold(4) && fake.calls.equals("H7S7S4"), "legacy rate change stays legacy");
+        fake.standardResult = 0;
+        check(!vote.release(), "legacy refusal needs retry");
+        fake.standardResult = 1;
+        check(vote.release() && fake.calls.equals("H7S7S4S-S-"), "retry legacy release");
+        fake.calls = "";
+        check(vote.hold(7) && fake.calls.equals("S7"), "remember high priority denial");
+        check(vote.release() && vote.release() && fake.calls.equals("S7S-"), "idempotent release");
+
+        fake.calls = "";
+        fake.highResult = -1;
+        vote = new DisplayVote(fake);
+        check(!vote.hold(7) && fake.calls.equals("H7"), "lost reply must not open a second vote");
+        fake.highResult = 1;
+        check(vote.release() && fake.calls.equals("H7H-"), "clean up possible high vote");
+        fake.calls = "";
+        fake.highResult = 0;
+        fake.standardResult = -1;
+        check(!vote.hold(7) && fake.calls.equals("H7S7"), "lost legacy reply");
+        fake.standardResult = 1;
+        check(vote.release() && fake.calls.equals("H7S7S-"), "clean up possible legacy vote");
+
         System.out.println("ALL " + passed + " ENGINE UNIT TESTS PASSED!");
     }
 }
 JAVA
 
 javac --release 11 -cp "$ANDROID_JAR" -d "$OUT/classes" \
+  "$PROJ/src/com/ltpo165/app/DisplayVote.java" \
   "$PROJ/src/com/ltpo165/app/OplusRateBridge.java" \
   "$PROJ/src/com/ltpo165/app/OplusVrrBridge.java" \
   "$PROJ/src/com/ltpo165/app/PowerActivityProbe.java" \

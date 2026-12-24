@@ -21,12 +21,12 @@ public class MotionActivity extends Ui {
         note(body, "Swipe across the scale, then leave the screen still. Watch the controller return to LTPO after your idle delay.");
         gap(body, 16);
         HorizontalScrollView track = new HorizontalScrollView(this);
-        track.setBackground(fill(palette.panel, 24));
+        track.setBackground(surface(palette.panel, 19));
         track.setClipToOutline(true);
         track.setHorizontalScrollBarEnabled(false);
-        track.addView(new Scale(), dp(5600), dp(260));
-        track.post(() -> { if (saved == null) track.scrollTo(dp(2400), 0); });
-        panel().addView(track);
+        track.addView(new Scale(), android.view.ViewGroup.LayoutParams.WRAP_CONTENT, dp(220));
+        track.post(() -> track.scrollTo(dp(2400), 0));
+        body.addView(track, full());
         gap(body, 12);
         note(body, "This shows what the controller requests. ColorOS chooses the actual idle rate, which can stay above 1 Hz at low brightness.");
     }
@@ -37,7 +37,10 @@ public class MotionActivity extends Ui {
         private final String[] majorLabels = new String[280];
         Scale() {
             super(MotionActivity.this);
-            pen.setTextSize(dp(15));
+            // HorizontalScrollView measures its child with UNSPECIFIED width.
+            setMinimumWidth(dp(5660));
+            pen.setTextSize(dp(13));
+            pen.setStrokeCap(Paint.Cap.ROUND);
             pen.setTextAlign(Paint.Align.CENTER);
             pen.setTypeface(android.graphics.Typeface.MONOSPACE);
             for (int i = 0; i < 280; i += 5) majorLabels[i] = String.valueOf(i);
@@ -45,19 +48,19 @@ public class MotionActivity extends Ui {
         @Override protected void onDraw(Canvas c) {
             int first = 0, last = 279;
             if (c.getClipBounds(clip)) {
-                int step = Math.max(1, dp(20));
+                float step = 20f * getResources().getDisplayMetrics().density;
                 int pad = dp(40);
-                first = Math.max(0, (clip.left - pad) / step - 2);
-                last = Math.min(279, (clip.right - pad) / step + 2);
+                first = Math.max(0, (int) ((clip.left - pad) / step) - 2);
+                last = Math.min(279, (int) ((clip.right - pad) / step) + 2);
             }
-            float midY = dp(117);
-            float labelY = dp(235);
+            float midY = dp(96);
+            float labelY = dp(198);
             for (int i = first; i <= last; i++) {
                 boolean major = (i % 5 == 0);
                 float x = dp(i * 20 + 40);
-                pen.setColor(major ? palette.accent : 0xff6d6e78);
-                pen.setStrokeWidth(dp(major ? 4 : 2));
-                float half = dp(major ? 74 : 34) + dp(16) * (float) Math.sin(i * .36);
+                pen.setColor(major ? palette.accent : palette.secondary);
+                pen.setStrokeWidth(dp(major ? 3 : 1.5f));
+                float half = dp(major ? 58 : 32) + dp(16) * (float) Math.sin(i * .36);
                 c.drawLine(x, midY - half, x, midY + half, pen);
                 if (major) c.drawText(majorLabels[i], x, labelY, pen);
             }

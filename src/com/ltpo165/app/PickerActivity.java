@@ -49,10 +49,14 @@ public class PickerActivity extends Ui {
         chosen = exclusions ? Prefs.getExcludedApps(this) : Prefs.getArmedApps(this);
         page(exclusions ? "Excluded apps" : "Selected apps");
         search = new EditText(this);
-        search.setBackground(fill(palette.panel, 22));
+        search.setBackground(surface(palette.panel, 16));
         search.setTextSize(16);
         search.setSingleLine(true);
         search.setHint("Search apps or packages");
+        if (saved != null) {
+            onlyChosen = saved.getBoolean("onlyChosen");
+            search.setText(saved.getString("query", ""));
+        }
         search.setHintTextColor(palette.secondary);
         search.setTextColor(palette.ink);
         search.setPadding(dp(16), dp(14), dp(16), dp(14));
@@ -74,7 +78,7 @@ public class PickerActivity extends Ui {
             for (Entry entry : visible) chosen.add(entry.info.packageName);
             save();
         });
-        tools.addView(all);
+        tools.addView(all, weight());
         clear = tool("Clear all", v -> {
             if (clearDialog != null) clearDialog.dismiss();
             clearDialog = new AlertDialog.Builder(this)
@@ -84,7 +88,7 @@ public class PickerActivity extends Ui {
                         save();
                     }).show();
         });
-        tools.addView(clear);
+        tools.addView(clear, weight());
         root.addView(tools, full());
         ListView list = new ListView(this);
         list.setDivider(null);
@@ -105,9 +109,9 @@ public class PickerActivity extends Ui {
 
     private TextView tool(String title, View.OnClickListener click) {
         TextView button = label(title, 14, palette.accent, true);
-        button.setPadding(dp(9), dp(14), dp(9), dp(14));
+        button.setPadding(dp(2), dp(10), dp(2), dp(10));
         button.setMinimumHeight(dp(52));
-        button.setGravity(Gravity.CENTER_VERTICAL);
+        button.setGravity(Gravity.CENTER);
         action(button, 0, 18, click);
         return button;
     }
@@ -227,6 +231,12 @@ public class PickerActivity extends Ui {
             holder.bind(getItem(pos));
             return holder.box;
         }
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        state.putBoolean("onlyChosen", onlyChosen);
+        state.putString("query", search.getText().toString());
+        super.onSaveInstanceState(state);
     }
 
     @Override public void onTrimMemory(int level) {

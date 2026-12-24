@@ -1,5 +1,7 @@
 package com.ltpo165.app;
 
+import android.app.usage.UsageEvents;
+
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
@@ -17,7 +19,13 @@ final class PaymentTracker {
     private final Map<String, Long> resumedTs = new HashMap<>();
     private final Map<String, Long> stoppedTs = new HashMap<>();
 
-    void onResumed(String pkg, String cls, long wallTs) {
+    // A paused activity can remain on screen under a dialog or in split screen.
+    void onEvent(int type, String pkg, String cls, long wallTs) {
+        if (type == UsageEvents.Event.ACTIVITY_RESUMED) onResumed(pkg, cls, wallTs);
+        else if (type == UsageEvents.Event.ACTIVITY_STOPPED) onStopped(pkg, cls, wallTs);
+    }
+
+    synchronized void onResumed(String pkg, String cls, long wallTs) {
         if (!Prefs.isPaymentPackage(pkg)) return;
         String key = componentKey(pkg, cls);
         Long prev = resumedTs.get(key);
@@ -27,7 +35,7 @@ final class PaymentTracker {
         pruneIfNeeded();
     }
 
-    void onStopped(String pkg, String cls, long wallTs) {
+    synchronized void onStopped(String pkg, String cls, long wallTs) {
         if (!Prefs.isPaymentPackage(pkg)) return;
         String key = componentKey(pkg, cls);
         Long prev = stoppedTs.get(key);
@@ -41,7 +49,7 @@ final class PaymentTracker {
         pruneIfNeeded();
     }
 
-    boolean hasActivePaymentActivity() {
+    synchronized boolean hasActivePaymentActivity() {
         if (resumedTs.isEmpty()) return false;
         Iterator<Map.Entry<String, Long>> it = resumedTs.entrySet().iterator();
         while (it.hasNext()) {
@@ -56,7 +64,7 @@ final class PaymentTracker {
         return false;
     }
 
-    int activeCount() {
+    synchronized int activeCount() {
         int count = 0;
         for (Map.Entry<String, Long> e : resumedTs.entrySet()) {
             Long stop = stoppedTs.get(e.getKey());
@@ -65,7 +73,7 @@ final class PaymentTracker {
         return count;
     }
 
-    void clear() {
+    synchronized void clear() {
         resumedTs.clear();
         stoppedTs.clear();
     }
