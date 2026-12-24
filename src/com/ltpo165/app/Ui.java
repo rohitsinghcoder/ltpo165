@@ -220,6 +220,14 @@ abstract class Ui extends Activity {
             slide.start();
         }
 
+        @Override protected void onDetachedFromWindow() {
+            if (slide != null) {
+                slide.cancel();
+                slide = null;
+            }
+            super.onDetachedFromWindow();
+        }
+
         @Override protected void onDraw(Canvas c) {
             float y = getHeight() / 2f;
             paint.setColor((int) colors.evaluate(fraction, palette.switchOff, palette.switchOn));

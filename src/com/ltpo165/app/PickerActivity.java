@@ -35,7 +35,7 @@ import java.util.concurrent.Executors;
 public class PickerActivity extends Ui {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final List<Entry> apps = new ArrayList<>(), visible = new ArrayList<>();
-    private final LruCache<String, Drawable> icons = new LruCache<>(96);
+    private final LruCache<String, Drawable> icons = new LruCache<>(48);
     private final Adapter adapter = new Adapter();
     private AlertDialog clearDialog;
     private Set<String> chosen;
@@ -202,17 +202,19 @@ public class PickerActivity extends Ui {
             Drawable cached = icons.get(key);
             image.setImageDrawable(cached);
             if (cached != null || worker.isShutdown()) return;
-            worker.execute(() -> {
-                if (!key.equals(boundPackage)) return;
-                Drawable icon = null;
-                try { icon = entry.info.loadIcon(getPackageManager()); } catch (Throwable ignored) {}
-                if (icon == null) return;
-                icons.put(key, icon);
-                final Drawable loadedIcon = icon;
-                runOnUiThread(() -> {
-                    if (!isDestroyed() && key.equals(boundPackage)) image.setImageDrawable(loadedIcon);
+            try {
+                worker.execute(() -> {
+                    if (!key.equals(boundPackage)) return;
+                    Drawable icon = null;
+                    try { icon = entry.info.loadIcon(getPackageManager()); } catch (Throwable ignored) {}
+                    if (icon == null) return;
+                    icons.put(key, icon);
+                    final Drawable loadedIcon = icon;
+                    runOnUiThread(() -> {
+                        if (!isDestroyed() && key.equals(boundPackage)) image.setImageDrawable(loadedIcon);
+                    });
                 });
-            });
+            } catch (java.util.concurrent.RejectedExecutionException ignored) {}
         }
     }
 
@@ -227,12 +229,22 @@ public class PickerActivity extends Ui {
         }
     }
 
+    @Override public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= TRIM_MEMORY_UI_HIDDEN) {
+            icons.evictAll();
+        }
+    }
+
     @Override protected void onDestroy() {
         if (clearDialog != null) {
             clearDialog.dismiss();
             clearDialog = null;
         }
         worker.shutdownNow();
+        icons.evictAll();
+        apps.clear();
+        visible.clear();
         super.onDestroy();
     }
 }

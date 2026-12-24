@@ -12,8 +12,13 @@ else
 fi
 [ -f "${ANDROID_JAR:-}" ] || { echo "ERROR: android.jar not found under $SDK/platforms" >&2; exit 1; }
 
-# Pick highest available build-tools dir containing lib/d8.jar
-BT="${ANDROID_BUILD_TOOLS:-$(find "$SDK/build-tools" -maxdepth 2 -name 'd8.jar' -printf '%h/..\n' 2>/dev/null | sort -V | tail -n 1)}"
+# Pick highest available build-tools dir containing lib/d8.jar (portable across Linux/Termux/macOS)
+if [ -n "${ANDROID_BUILD_TOOLS:-}" ]; then
+  BT="$ANDROID_BUILD_TOOLS"
+else
+  D8_PATH="$(find "$SDK/build-tools" -maxdepth 3 -name 'd8.jar' 2>/dev/null | sort -V | tail -n 1 || true)"
+  BT="${D8_PATH:+$(dirname "$(dirname "$D8_PATH")")}"
+fi
 if [ -z "${BT:-}" ] || [ ! -f "$BT/lib/d8.jar" ]; then
   BT="$(ls -d "$SDK/build-tools"/* 2>/dev/null | sort -V | tail -n 1)"
 fi
@@ -68,13 +73,19 @@ echo "[1/5] Compiling resources with aapt2 ($AAPT2)..."
   -o "$UNALIGNED" \
   "$RES_ZIP"
 
+D8_MODE="--release"
+if [ "${1:-}" = "--debug" ]; then
+  D8_MODE="--debug"
+fi
+
 echo "[2/5] Compiling Java sources..."
 mapfile -t JAVA_FILES < <(find "$PROJ/src" "$GEN" -name '*.java')
-javac --release 11 -cp "$ANDROID_JAR" -d "$OBJ" "${JAVA_FILES[@]}"
+javac --release 11 -Xlint:all,-deprecation,-serial,-overrides -cp "$ANDROID_JAR" -d "$OBJ" "${JAVA_FILES[@]}"
 
-echo "[3/5] Running D8..."
+echo "[3/5] Running D8 ($D8_MODE)..."
 mapfile -t CLASS_FILES < <(find "$OBJ" -name '*.class')
 java -cp "$BT/lib/d8.jar" com.android.tools.r8.D8 \
+  "$D8_MODE" \
   --min-api 29 \
   --lib "$ANDROID_JAR" \
   --output "$DEX" \

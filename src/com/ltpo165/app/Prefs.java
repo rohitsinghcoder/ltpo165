@@ -68,7 +68,20 @@ public final class Prefs {
             "com.epifi.paisa",                            // Fi Money
             "com.onecard.app",                            // OneCard
             "indwin.c3.shareapp",                         // slice
-            "com.bharatpe.app"                            // BharatPe
+            "com.sliceit",                                // slice (new)
+            "com.bharatpe.app",                           // BharatPe
+            "com.sbicard.android",                        // SBI Card
+            "com.axis.netsecure",                         // Axis NetSecure
+            "com.phonepe.app.business",                   // PhonePe Business
+            "com.paytm.business",                         // Paytm for Business
+            "in.gokiwi.kiwi",                             // Kiwi UPI
+            "com.fampay.in",                              // FamPay
+            "com.postpe.app",                             // PostPe
+            "com.lcode.ucoupi",                           // UCO UPI
+            "com.enstage.wibmo.hdfc",                     // HDFC PayZapp / Wibmo
+            "com.paypal.android.p2pmobile",               // PayPal
+            "com.revolut.revolut",                        // Revolut
+            "com.samsung.android.spay"                    // Samsung Pay
     ));
 
     private Prefs() {}
@@ -150,7 +163,7 @@ public final class Prefs {
     }
 
     public static int getLowBrightThreshold(Context ctx) {
-        return sp(ctx).getInt(KEY_LOW_BRIGHT_LEVEL, 35);
+        return sp(ctx).getInt(KEY_LOW_BRIGHT_LEVEL, 50);
     }
 
     public static Set<String> getArmedApps(Context ctx) {

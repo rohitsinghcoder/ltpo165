@@ -79,8 +79,12 @@ final class Controller {
         String fg = (pkg != null && !pkg.isEmpty())
                 ? pkg
                 : (usage(c) ? "Waiting…" : "Needs usage access");
+        String scope = Prefs.isAllApps(c)
+                ? "All apps"
+                : ("Selected only (" + Prefs.getArmedApps(c).size() + ")");
         return service.getSwitchCount() + " rate changes  ·  " + service.getInteractionCount()
                 + " interactions\nLast event  ·  " + service.getLastTrigger()
+                + "\nScope  ·  " + scope
                 + "\nForeground  ·  " + fg;
     }
 }

@@ -56,7 +56,7 @@ public class SettingsActivity extends Ui {
         precisionCard.setPadding(dp(20), dp(16), dp(20), dp(16));
         precisionCard.addView(label("Precision mode", 17, palette.ink, true));
         gap(precisionCard, 8);
-        precisionCard.addView(label("Optional. ColorOS VRR works without setup. For continuous drag and low-light touch precision, temporarily enable \"Disable permission monitoring\" in Developer Options and run once via ADB:", 14, palette.secondary, false));
+        precisionCard.addView(label("Optional. ColorOS VRR works without setup. For continuous drag and low-light touch precision, temporarily enable \"Disable system optimisation\" (or \"Disable permission monitoring\" on older ColorOS) in Developer Options, run once via ADB, then turn it and Developer Options back off for banking apps:", 14, palette.secondary, false));
         gap(precisionCard, 12);
         TextView command = label("adb shell pm grant com.ltpo165.app android.permission.DUMP", 13, palette.ink, false);
         command.setTypeface(android.graphics.Typeface.MONOSPACE);
@@ -87,9 +87,10 @@ public class SettingsActivity extends Ui {
         access.setText(Controller.usage(this) ? "Allowed" : "Optional");
         state.setText(Controller.state(this));
         stats.setText(Controller.session(this));
+        boolean configured = PowerActivityProbe.isConfigured(this);
         boolean precision = PowerActivityProbe.isWorking(this);
-        inputMode.setText("Input detection  ·  " + (precision ? "Precision" : "ColorOS VRR"));
-        precisionCard.setVisibility(precision ? android.view.View.GONE : android.view.View.VISIBLE);
+        inputMode.setText("Input detection  ·  " + (precision ? "Precision" : (configured ? "Precision (recovering)" : "ColorOS VRR")));
+        precisionCard.setVisibility(configured ? android.view.View.GONE : android.view.View.VISIBLE);
     }
 
     private void addTile() {

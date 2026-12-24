@@ -131,7 +131,7 @@ public class MainActivity extends Ui {
         divider(tuning, 20);
         LinearLayout idle = item(tuning, R.drawable.ic_timer, "Idle delay", null);
         idle.setMinimumHeight(dp(54));
-        int selected = 0;
+        int selected = 2;
         for (int i=0; i<DELAYS.length; i++) if (DELAYS[i] == Prefs.getIdleTimeoutMs(this)) selected = i;
         choicesBelow(tuning, new Choices(new String[]{"1 s","1.5 s","2 s","3 s","5 s"}, selected, i -> {
             Prefs.setIdleTimeoutMs(this, DELAYS[i]);
@@ -147,6 +147,7 @@ public class MainActivity extends Ui {
 
     @Override protected void onResume() {
         super.onResume();
+        Controller.refreshPermissions();
         stateListener = Controller.addListener(this::update);
         boolean overlay = Settings.canDrawOverlays(this);
         boolean usage = Controller.usage(this);
@@ -155,11 +156,17 @@ public class MainActivity extends Ui {
         if (pillRequested && pillAllowed) {
             Prefs.setShowPill(this, true);
             pillChanged = true;
-        } else if (Prefs.isShowPill(this) && !pillAllowed) {
-            Prefs.setShowPill(this, false);
-            pillChanged = true;
+            pillRequested = false;
+        } else if (pillRequested && overlay && !usage) {
+            // Keep pillRequested while guiding user through the second permission step.
+            pill.setChecked(false);
+        } else {
+            pillRequested = false;
+            if (Prefs.isShowPill(this) && !pillAllowed) {
+                Prefs.setShowPill(this, false);
+                pillChanged = true;
+            }
         }
-        pillRequested = false;
         pill.setChecked(pillAllowed && Prefs.isShowPill(this));
         if (pillChanged) {
             Controller.changed(this);
@@ -172,7 +179,8 @@ public class MainActivity extends Ui {
             int excluded = Prefs.getExcludedApps(this).size();
             appSummary.setText(excluded == 0 ? "All apps" : (usage ? excluded + " excluded" : "Set up"));
         } else {
-            appSummary.setText(usage ? Prefs.getArmedApps(this).size() + " selected" : "Set up");
+            int armed = Prefs.getArmedApps(this).size();
+            appSummary.setText(!usage ? "Set up" : (armed == 0 ? "0 · Test only" : armed + " selected"));
         }
         update();
     }

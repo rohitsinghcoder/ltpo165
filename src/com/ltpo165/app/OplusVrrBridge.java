@@ -6,6 +6,7 @@ import android.os.SystemClock;
 import android.util.Log;
 
 import java.lang.reflect.Field;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Zero-permission bridge to ColorOS `oplus_vrr_service` (com.oplus.vrr.IOPlusRefreshRate).
@@ -16,9 +17,9 @@ import java.lang.reflect.Field;
  *
  * Features:
  * - Zero Accessibility, zero Overlay, zero DUMP required (~0.3 ms binder call).
- * - Zero-allocation inline ASCII float parser on the hot path.
+ * - Zero-allocation inline ASCII snapshot parser (`reason`, `renderHz`, `modeHz`).
  * - Cooldown circuit-breaker (recovers cleanly after early boot or system_server restarts;
- *   never spin-loops on persistent errors).
+ *   trips even on format drift and never spin-loops).
  */
 public final class OplusVrrBridge {
     private static final String TAG = "LTPO165";
@@ -30,10 +31,23 @@ public final class OplusVrrBridge {
     private static final long FAILURE_COOLDOWN_MS = 60_000L;
     private static final int MAX_CONSECUTIVE_FAILURES = 5;
 
+    /** Reusable zero-allocation output container filled in-place by {@link #readSnapshot(Snapshot)}. */
+    public static final class Snapshot {
+        public int reason = -1;
+        public float renderHz = -1f;
+        public float modeHz = -1f;
+
+        public void reset() {
+            reason = -1;
+            renderHz = -1f;
+            modeHz = -1f;
+        }
+    }
+
     private static volatile IBinder cachedService;
     private static volatile int txGetInfo = -1;
     private static volatile long nextRetryUptimeMs = 0L;
-    private static volatile int consecutiveFailures = 0;
+    private static final AtomicInteger consecutiveFailures = new AtomicInteger(0);
     private static volatile boolean securityDenied = false;
 
     private OplusVrrBridge() {}
@@ -74,72 +88,127 @@ public final class OplusVrrBridge {
         return getService() != null;
     }
 
+    public static String getHealthSummary() {
+        if (securityDenied) return "denied";
+        long rem = nextRetryUptimeMs - SystemClock.uptimeMillis();
+        if (rem > 0L) return "cooldown(" + rem + "ms)";
+        return (cachedService != null && cachedService.isBinderAlive()) ? "ok" : "unbound";
+    }
+
     /**
-     * Reads SurfaceFlinger's current render Hz from ColorOS VRR with zero string/regex allocations.
-     * Returns -1f if unavailable, in cooldown, or unparseable.
+     * Reads full `<reason>_<renderHz>_<modeHz>` into {@code out} with zero allocations.
+     * Returns true iff a valid positive `renderHz` was parsed.
      */
-    public static float readRenderHz() {
-        if (securityDenied) return -1f;
+    public static boolean readSnapshot(Snapshot out) {
+        if (out == null) return false;
+        out.reset();
+        if (securityDenied) return false;
         long now = SystemClock.uptimeMillis();
-        if (now < nextRetryUptimeMs) return -1f;
+        if (now < nextRetryUptimeMs) return false;
         IBinder svc = getService();
-        if (svc == null) return -1f;
+        if (svc == null) return false;
 
         Parcel data = Parcel.obtain();
         Parcel reply = Parcel.obtain();
         try {
             data.writeInterfaceToken(IFACE_NAME);
             boolean ok = svc.transact(infoTx(), data, reply, 0);
-            reply.readException();
             if (!ok) {
                 recordFailure(now, null);
-                return -1f;
+                return false;
             }
-            float hz = parseMiddleFloat(reply.readString());
-            if (hz > 0f) {
-                consecutiveFailures = 0;
-                return hz;
+            reply.readException();
+            if (parseSnapshot(reply.readString(), out)) {
+                consecutiveFailures.set(0);
+                return true;
             }
-            return -1f;
+            recordFailure(now, null);
+            return false;
         } catch (SecurityException se) {
             securityDenied = true;
             cachedService = null;
             Log.w(TAG, "oplus_vrr_service denied by security policy", se);
-            return -1f;
+            return false;
         } catch (Throwable t) {
             recordFailure(now, t);
-            return -1f;
+            return false;
         } finally {
             data.recycle();
             reply.recycle();
         }
     }
 
+    /** Convenience wrapper returning render Hz or -1f. */
+    public static float readRenderHz() {
+        Snapshot s = new Snapshot();
+        return readSnapshot(s) ? s.renderHz : -1f;
+    }
+
     private static void recordFailure(long now, Throwable t) {
         cachedService = null;
-        int n = ++consecutiveFailures;
-        if (n >= MAX_CONSECUTIVE_FAILURES) {
+        if (consecutiveFailures.incrementAndGet() >= MAX_CONSECUTIVE_FAILURES) {
             nextRetryUptimeMs = now + FAILURE_COOLDOWN_MS;
-            consecutiveFailures = 0;
+            consecutiveFailures.set(0);
             Log.w(TAG, "oplus_vrr_service cooling down 60s after repeated failures", t);
         }
     }
 
-    /** Parses `<int>_<renderHz>_<modeHz>` inline with zero substring/regex allocations. */
+    /** Parses `<reason>_<renderHz>_<modeHz>` inline with zero substring/regex allocations. */
+    static boolean parseSnapshot(String raw, Snapshot out) {
+        if (raw == null || out == null) return false;
+        int len = raw.length();
+        int first = raw.indexOf('_');
+        if (first <= 0 || first + 1 >= len) return false;
+        int second = raw.indexOf('_', first + 1);
+        if (second <= first + 1) return false;
+
+        int reason = parseIntRange(raw, 0, first);
+        float renderHz = parseFloatRange(raw, first + 1, second);
+        if (renderHz <= 0f) return false;
+        int third = raw.indexOf('_', second + 1);
+        int modeEnd = (third > second) ? third : len;
+        float modeHz = (second + 1 < modeEnd) ? parseFloatRange(raw, second + 1, modeEnd) : -1f;
+
+        out.reason = reason;
+        out.renderHz = renderHz;
+        out.modeHz = modeHz;
+        return true;
+    }
+
+    /** Parses middle float of `<int>_<renderHz>_<modeHz>` inline with zero allocations. */
     static float parseMiddleFloat(String raw) {
         if (raw == null) return -1f;
         int first = raw.indexOf('_');
         if (first < 0 || first + 1 >= raw.length()) return -1f;
         int second = raw.indexOf('_', first + 1);
         if (second <= first + 1) return -1f;
+        return parseFloatRange(raw, first + 1, second);
+    }
 
+    private static int parseIntRange(String s, int start, int end) {
+        int val = 0;
+        boolean hasDigit = false;
+        for (int i = start; i < end; i++) {
+            char ch = s.charAt(i);
+            if (ch >= '0' && ch <= '9') {
+                hasDigit = true;
+                val = val * 10 + (ch - '0');
+                if (val > 100_000) return -1;
+            } else {
+                return -1;
+            }
+        }
+        return hasDigit ? val : -1;
+    }
+
+    private static float parseFloatRange(String s, int start, int end) {
         long intPart = 0;
         long fracPart = 0;
         long fracDiv = 1;
         boolean inFrac = false;
         boolean hasDigit = false;
-        for (int i = first + 1; i < second; i++) {
-            char ch = raw.charAt(i);
+        for (int i = start; i < end; i++) {
+            char ch = s.charAt(i);
             if (ch >= '0' && ch <= '9') {
                 hasDigit = true;
                 int d = ch - '0';

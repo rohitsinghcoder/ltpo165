@@ -1,8 +1,10 @@
 package com.ltpo165.app;
 
 import android.content.BroadcastReceiver;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.service.quicksettings.TileService;
 
 public class BootReceiver extends BroadcastReceiver {
     @Override
@@ -14,7 +16,12 @@ public class BootReceiver extends BroadcastReceiver {
             return;
         }
         if (Prefs.isEnabled(context)) {
-            LtpoEngineService.start(context);
+            if (!LtpoEngineService.start(context)) {
+                try {
+                    TileService.requestListeningState(
+                            context, new ComponentName(context, LtpoTileService.class));
+                } catch (Throwable ignored) {}
+            }
         }
     }
 }

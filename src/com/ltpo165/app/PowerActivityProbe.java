@@ -5,54 +5,59 @@ import android.content.pm.PackageManager;
 import android.os.IBinder;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
+import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
 import android.system.StructPollfd;
 import android.util.Log;
 
 import java.io.FileDescriptor;
-import java.io.FileInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Zero-Accessibility, zero-Overlay, zero-String-allocation reader for PowerManagerService's
+ * Zero-Accessibility, zero-Overlay, zero-allocation reader for PowerManagerService's
  * kernel-driven `mLastUserActivityTime(excludingAttention)=<uptimeMillis>` via `IBinder.dumpAsync`.
  *
  * Optimizations & safety:
- * - Uses `IBinder.dumpAsync()` (one-way IPC) + `Os.poll()` with a hard 300 ms timeout:
- *   zero helper threads, zero deadlock possibility, clean FD closing in `finally`.
- * - Scans raw ASCII bytes in a reusable 4 KB buffer (zero BufferedReader/InputStreamReader/String GC).
+ * - Uses `IBinder.dumpAsync()` (one-way IPC) + `Os.poll()` + `Os.read()` (retrying `EINTR`)
+ *   with a 600 ms timeout: zero helper threads, zero `FileInputStream`/`CloseGuard` allocations,
+ *   zero `StructPollfd` per-call allocations, zero deadlock possibility.
+ * - Scans raw ASCII bytes in a reusable 8 KB buffer (zero String/BufferedReader GC).
  * - Prefers `mLastUserActivityTime(excludingAttention)=` over `mLastUserActivityTime=` (ignoring
  *   `NoChangeLights` and zero entries from inactive PowerGroups).
- * - Caches `DUMP` permission check with a 60 s TTL and backs off automatically on repeated errors.
+ * - Caches `DUMP` permission check with a 60 s TTL and preserves `dumpDenied` latch cleanly.
  */
 public final class PowerActivityProbe {
     private static final String TAG = "LTPO165";
     private static final String[] EMPTY_ARGS = new String[0];
-    private static final byte[] KEY_EXCLUDING =
+    static final byte[] KEY_EXCLUDING =
             "mLastUserActivityTime(excludingAttention)=".getBytes(StandardCharsets.US_ASCII);
-    private static final byte[] KEY_PLAIN =
+    static final byte[] KEY_PLAIN =
             "mLastUserActivityTime=".getBytes(StandardCharsets.US_ASCII);
-    private static final byte[] KEY_DENIED =
+    static final byte[] KEY_DENIED =
             "Permission Denial".getBytes(StandardCharsets.US_ASCII);
 
     private static final long PERM_CACHE_TTL_MS = 60_000L;
     private static final long ERROR_COOLDOWN_MS = 30_000L;
     private static final int MAX_CONSECUTIVE_ERRORS = 5;
-    private static final int READ_TIMEOUT_MS = 300;
+    private static final int READ_TIMEOUT_MS = 600;
+    private static final long MAX_SAFE_LONG = 900_000_000_000_000_000L;
 
     private static final AtomicBoolean IN_FLIGHT = new AtomicBoolean(false);
     // Accessed only while IN_FLIGHT is held (single reader at a time)
-    private static final byte[] IO_BUF = new byte[4096];
+    private static final byte[] IO_BUF = new byte[8192];
     private static final byte[] LINE_BUF = new byte[256];
+    private static StructPollfd[] pollFds;
 
     private static volatile IBinder cachedPowerService;
     private static volatile boolean dumpDenied = false;
     private static volatile boolean cachedPermGranted = false;
     private static volatile long permCheckedAtMs = -1L;
     private static volatile long errorCooldownUntilMs = 0L;
-    private static volatile int consecutiveErrors = 0;
+    private static final AtomicInteger consecutiveErrors = new AtomicInteger(0);
+    private static volatile long totalDumpCalls = 0L;
 
     private PowerActivityProbe() {}
 
@@ -60,7 +65,7 @@ public final class PowerActivityProbe {
         permCheckedAtMs = -1L;
         dumpDenied = false;
         errorCooldownUntilMs = 0L;
-        consecutiveErrors = 0;
+        consecutiveErrors.set(0);
     }
 
     public static boolean hasDumpPermission(Context ctx) {
@@ -68,18 +73,44 @@ public final class PowerActivityProbe {
         if (permCheckedAtMs >= 0L && (now - permCheckedAtMs) < PERM_CACHE_TTL_MS) {
             return cachedPermGranted;
         }
+        boolean wasGranted = cachedPermGranted;
         boolean granted = ctx.checkSelfPermission("android.permission.DUMP")
                 == PackageManager.PERMISSION_GRANTED;
         cachedPermGranted = granted;
         permCheckedAtMs = now;
-        if (granted) dumpDenied = false;
+        if (granted && !wasGranted) {
+            dumpDenied = false;
+            errorCooldownUntilMs = 0L;
+            consecutiveErrors.set(0);
+        }
         return granted;
+    }
+
+    public static boolean isDumpDenied() {
+        return dumpDenied;
+    }
+
+    public static boolean isConfigured(Context ctx) {
+        return hasDumpPermission(ctx) && !dumpDenied;
     }
 
     public static boolean isWorking(Context ctx) {
         return hasDumpPermission(ctx)
                 && !dumpDenied
                 && SystemClock.uptimeMillis() >= errorCooldownUntilMs;
+    }
+
+    public static long getTotalDumpCalls() {
+        return totalDumpCalls;
+    }
+
+    public static String getHealthSummary(Context ctx) {
+        boolean perm = hasDumpPermission(ctx);
+        if (!perm) return "no-perm";
+        if (dumpDenied) return "denied";
+        long rem = errorCooldownUntilMs - SystemClock.uptimeMillis();
+        if (rem > 0L) return "cooldown(" + rem + "ms) calls=" + totalDumpCalls;
+        return "ok calls=" + totalDumpCalls;
     }
 
     private static IBinder getPowerService() {
@@ -110,6 +141,7 @@ public final class PowerActivityProbe {
             ParcelFileDescriptor[] pipe = ParcelFileDescriptor.createPipe();
             readEnd = pipe[0];
             writeEnd = pipe[1];
+            totalDumpCalls++;
 
             try {
                 svc.dumpAsync(writeEnd.getFileDescriptor(), EMPTY_ARGS);
@@ -129,46 +161,61 @@ public final class PowerActivityProbe {
             boolean sawDenied = false;
             int lineLen = 0;
             boolean lineOverflow = false;
-            boolean checkedFirstBytes = false;
+            int linesSeen = 0;
 
             FileDescriptor rfd = readEnd.getFileDescriptor();
-            StructPollfd[] fds = new StructPollfd[]{ new StructPollfd() };
+            StructPollfd[] fds = pollFds;
+            if (fds == null) {
+                fds = new StructPollfd[]{ new StructPollfd() };
+                pollFds = fds;
+            }
             fds[0].fd = rfd;
             fds[0].events = (short) OsConstants.POLLIN;
+            fds[0].revents = 0;
 
             long deadline = SystemClock.uptimeMillis() + READ_TIMEOUT_MS;
-            FileInputStream fis = new FileInputStream(rfd);
             while (true) {
                 int remaining = (int) (deadline - SystemClock.uptimeMillis());
                 if (remaining <= 0) {
                     recordError();
                     return bestExcluding > 0 ? bestExcluding : bestPlain;
                 }
-                int ready = Os.poll(fds, remaining);
+                int ready;
+                try {
+                    ready = Os.poll(fds, remaining);
+                } catch (ErrnoException ee) {
+                    if (ee.errno == OsConstants.EINTR) continue;
+                    throw ee;
+                }
                 if (ready <= 0) {
                     recordError();
                     return bestExcluding > 0 ? bestExcluding : bestPlain;
                 }
-                int n = fis.read(IO_BUF);
-                if (n <= 0) break;
-
-                if (!checkedFirstBytes) {
-                    checkedFirstBytes = true;
-                    if (containsBytes(IO_BUF, n, KEY_DENIED)) {
-                        sawDenied = true;
-                    }
+                int n;
+                try {
+                    n = Os.read(rfd, IO_BUF, 0, IO_BUF.length);
+                } catch (ErrnoException ee) {
+                    if (ee.errno == OsConstants.EINTR) continue;
+                    throw ee;
                 }
+                if (n <= 0) break;
 
                 for (int i = 0; i < n; i++) {
                     byte b = IO_BUF[i];
                     if (b == '\n' || b == '\r') {
-                        if (lineLen > 0 && !lineOverflow) {
-                            long ex = extractPositiveLong(LINE_BUF, lineLen, KEY_EXCLUDING);
-                            if (ex > bestExcluding) {
-                                bestExcluding = ex;
-                            } else {
-                                long pl = extractPositiveLong(LINE_BUF, lineLen, KEY_PLAIN);
-                                if (pl > bestPlain) bestPlain = pl;
+                        if (lineLen > 0) {
+                            linesSeen++;
+                            if (!lineOverflow) {
+                                if (linesSeen <= 3 && containsBytes(LINE_BUF, lineLen, KEY_DENIED)) {
+                                    sawDenied = true;
+                                }
+                                long ex = extractPositiveLong(LINE_BUF, lineLen, KEY_EXCLUDING);
+                                if (ex > bestExcluding) {
+                                    bestExcluding = ex;
+                                } else {
+                                    long pl = extractPositiveLong(LINE_BUF, lineLen, KEY_PLAIN);
+                                    if (pl > bestPlain) bestPlain = pl;
+                                }
                             }
                         }
                         lineLen = 0;
@@ -181,6 +228,10 @@ public final class PowerActivityProbe {
                 }
             }
             if (lineLen > 0 && !lineOverflow) {
+                linesSeen++;
+                if (linesSeen <= 3 && containsBytes(LINE_BUF, lineLen, KEY_DENIED)) {
+                    sawDenied = true;
+                }
                 long ex = extractPositiveLong(LINE_BUF, lineLen, KEY_EXCLUDING);
                 if (ex > bestExcluding) bestExcluding = ex;
                 else {
@@ -197,7 +248,7 @@ public final class PowerActivityProbe {
 
             long best = bestExcluding > 0 ? bestExcluding : bestPlain;
             if (best > 0) {
-                consecutiveErrors = 0;
+                consecutiveErrors.set(0);
                 return best;
             }
             recordError();
@@ -207,6 +258,7 @@ public final class PowerActivityProbe {
             Log.w(TAG, "readLastUserActivityUptimeMs failed", t);
             return -1L;
         } finally {
+            if (pollFds != null) pollFds[0].fd = null;
             closeQuietly(writeEnd);
             closeQuietly(readEnd);
             IN_FLIGHT.set(false);
@@ -214,9 +266,9 @@ public final class PowerActivityProbe {
     }
 
     private static void recordError() {
-        if (++consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) {
+        if (consecutiveErrors.incrementAndGet() >= MAX_CONSECUTIVE_ERRORS) {
             errorCooldownUntilMs = SystemClock.uptimeMillis() + ERROR_COOLDOWN_MS;
-            consecutiveErrors = 0;
+            consecutiveErrors.set(0);
         }
     }
 
@@ -226,7 +278,7 @@ public final class PowerActivityProbe {
         }
     }
 
-    private static boolean containsBytes(byte[] buf, int len, byte[] needle) {
+    static boolean containsBytes(byte[] buf, int len, byte[] needle) {
         int limit = len - needle.length;
         for (int i = 0; i <= limit; i++) {
             int j = 0;
@@ -236,7 +288,7 @@ public final class PowerActivityProbe {
         return false;
     }
 
-    private static long extractPositiveLong(byte[] line, int len, byte[] key) {
+    static long extractPositiveLong(byte[] line, int len, byte[] key) {
         int limit = len - key.length;
         for (int i = 0; i <= limit; i++) {
             int j = 0;
@@ -257,6 +309,7 @@ public final class PowerActivityProbe {
                     byte c = line[p];
                     if (c >= '0' && c <= '9') {
                         hasDigit = true;
+                        if (val > MAX_SAFE_LONG) return -1L;
                         val = val * 10 + (c - '0');
                         p++;
                     } else {

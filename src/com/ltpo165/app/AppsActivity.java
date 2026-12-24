@@ -65,6 +65,7 @@ public class AppsActivity extends Ui {
 
     @Override protected void onResume() {
         super.onResume();
+        Controller.refreshPermissions();
         update();
     }
 

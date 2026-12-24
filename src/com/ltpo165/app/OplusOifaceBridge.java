@@ -4,6 +4,8 @@ import android.os.IBinder;
 import android.os.Parcel;
 import android.os.SystemClock;
 
+import java.util.concurrent.atomic.AtomicInteger;
+
 /**
  * Optional zero-permission bridge to ColorOS `oplusoiface` for GPU load readings (tx 863).
  * Uses cooldown retry instead of a permanent unavailable latch so early-boot races self-heal.
@@ -19,7 +21,7 @@ public final class OplusOifaceBridge {
 
     private static volatile IBinder cachedService;
     private static volatile long nextRetryUptimeMs = 0L;
-    private static volatile int consecutiveFailures = 0;
+    private static final AtomicInteger consecutiveFailures = new AtomicInteger(0);
     private static volatile boolean securityDenied = false;
 
     private OplusOifaceBridge() {}
@@ -40,6 +42,13 @@ public final class OplusOifaceBridge {
         return svc;
     }
 
+    public static String getHealthSummary() {
+        if (securityDenied) return "denied";
+        long rem = nextRetryUptimeMs - SystemClock.uptimeMillis();
+        if (rem > 0L) return "cooldown(" + rem + "ms)";
+        return (cachedService != null && cachedService.isBinderAlive()) ? "ok" : "unbound";
+    }
+
     /** Returns normalized GPU load [0..1], or -1f if unavailable. */
     public static float readGpuLoad() {
         if (securityDenied) return -1f;
@@ -58,8 +67,12 @@ public final class OplusOifaceBridge {
             }
             reply.readException();
             float load = reply.readFloat();
-            consecutiveFailures = 0;
-            return Float.isFinite(load) ? load : -1f;
+            if (Float.isFinite(load) && load >= 0f) {
+                consecutiveFailures.set(0);
+                return load;
+            }
+            recordFailure(now);
+            return -1f;
         } catch (SecurityException se) {
             securityDenied = true;
             cachedService = null;
@@ -75,9 +88,9 @@ public final class OplusOifaceBridge {
 
     private static void recordFailure(long now) {
         cachedService = null;
-        if (++consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+        if (consecutiveFailures.incrementAndGet() >= MAX_CONSECUTIVE_FAILURES) {
             nextRetryUptimeMs = now + FAILURE_COOLDOWN_MS;
-            consecutiveFailures = 0;
+            consecutiveFailures.set(0);
         }
     }
 }
