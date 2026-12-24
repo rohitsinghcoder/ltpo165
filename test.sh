@@ -223,3 +223,8 @@ javac --release 11 -cp "$ANDROID_JAR" -d "$OUT/classes" \
   "$OUT/src/com/ltpo165/app/EngineUnitTests.java"
 
 java -cp "$OUT/classes:$ANDROID_JAR" com.ltpo165.app.EngineUnitTests
+
+javac --release 11 -d "$OUT/classes" \
+  "$PROJ/src/com/ltpo165/app/MonitorStats.java" \
+  "$PROJ/test/MonitorTests.java"
+java -cp "$OUT/classes" com.ltpo165.app.MonitorTests

@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.ltpo165.app"
-    android:versionCode="6"
-    android:versionName="2.3.0">
+    android:versionCode="7"
+    android:versionName="2.4.0">
 
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="36" />
 
@@ -24,6 +24,7 @@
         android:allowBackup="false"
         android:supportsRtl="true">
 
+        <activity android:name=".MonitorActivity" android:exported="false" />
         <activity android:name=".SettingsActivity" android:exported="false" />
         <activity android:name=".AppsActivity" android:exported="false" />
         <activity android:name=".PickerActivity" android:exported="false" android:windowSoftInputMode="adjustResize|stateHidden" />
@@ -39,6 +40,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <service android:name=".MonitorService" android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-started local battery comparison at display and power transitions, including periods when the refresh controller is off" />
+        </service>
 
         <service
             android:name=".LtpoEngineService"

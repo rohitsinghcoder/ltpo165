@@ -14,7 +14,7 @@ import static android.view.ViewGroup.LayoutParams.*;
 
 public class MainActivity extends Ui {
     private static final long[] DELAYS = {1000, 1500, 2000, 3000, 5000};
-    private TextView rate, status, appSummary;
+    private TextView rate, status, appSummary, recording;
     private View dot;
     private Toggle master, pill;
     private boolean pillRequested, awaitingUsage;
@@ -38,6 +38,9 @@ public class MainActivity extends Ui {
         controls();
         section("Preferences");
         LinearLayout rules = panel();
+        recording = link(rules, R.drawable.ic_monitor, "Battery monitor", null,
+                v -> startActivity(new Intent(this, MonitorActivity.class)));
+        divider(rules, 52);
         appSummary = link(rules, R.drawable.ic_apps, "App rules", null,
                 v -> startActivity(new Intent(this, AppsActivity.class)));
         divider(rules, 52);
@@ -155,6 +158,9 @@ public class MainActivity extends Ui {
 
     @Override protected void onResume() {
         super.onResume();
+        MonitorService.restore(this);
+        recording.setText(MonitorService.status(this));
+        MonitorService.listen(() -> recording.setText(MonitorService.status(this)));
         Controller.refreshPermissions();
         stateListener = Controller.addListener(this::update);
         boolean overlay = Settings.canDrawOverlays(this);
@@ -211,6 +217,7 @@ public class MainActivity extends Ui {
     }
 
     @Override protected void onPause() {
+        MonitorService.listen(null);
         Controller.removeListener(stateListener);
         stateListener = null;
         super.onPause();

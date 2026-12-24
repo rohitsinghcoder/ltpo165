@@ -9,6 +9,15 @@ import android.widget.TextView;
 
 public class MotionActivity extends Ui {
     private TextView state;
+    private long lastScroll;
+    private boolean measuring;
+    private final android.view.Window.OnFrameMetricsAvailableListener metrics = (window, frame, dropped) -> {
+        if (android.os.Build.VERSION.SDK_INT < 31 || !measuring || lastScroll == 0
+                || android.os.SystemClock.uptimeMillis() - lastScroll > 125
+                || frame.getMetric(android.view.FrameMetrics.FIRST_DRAW_FRAME) == 1) return;
+        MonitorService.frame(frame.getMetric(android.view.FrameMetrics.TOTAL_DURATION),
+                frame.getMetric(android.view.FrameMetrics.DEADLINE), dropped);
+    };
     private LtpoEngineService.StateListener stateListener;
 
     @Override protected void onCreate(Bundle saved) {
@@ -24,6 +33,9 @@ public class MotionActivity extends Ui {
         track.setBackground(surface(palette.panel, 19));
         track.setClipToOutline(true);
         track.setHorizontalScrollBarEnabled(false);
+        track.setOnScrollChangeListener((v, x, y, oldX, oldY) -> {
+            if (measuring && x != oldX && oldX != 0) lastScroll = android.os.SystemClock.uptimeMillis();
+        });
         track.addView(new Scale(), android.view.ViewGroup.LayoutParams.WRAP_CONTENT, dp(220));
         track.post(() -> track.scrollTo(dp(2400), 0));
         body.addView(track, full());
@@ -69,11 +81,25 @@ public class MotionActivity extends Ui {
 
     @Override protected void onResume() {
         super.onResume();
+        if (android.os.Build.VERSION.SDK_INT >= 31 && MonitorService.recording()) {
+            try {
+                getWindow().addOnFrameMetricsAvailableListener(metrics, new android.os.Handler(getMainLooper()));
+                measuring = true;
+            } catch (IllegalStateException e) {
+                android.util.Log.w("LTPO165", "Window frame timing unavailable", e);
+            }
+        }
         stateListener = Controller.addListener(this::update);
         update();
     }
 
     @Override protected void onPause() {
+        if (measuring) {
+            measuring = false;
+            lastScroll = 0;
+            getWindow().removeOnFrameMetricsAvailableListener(metrics);
+            MonitorService.boundary();
+        }
         Controller.removeListener(stateListener);
         stateListener = null;
         super.onPause();

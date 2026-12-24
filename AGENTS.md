@@ -37,7 +37,7 @@ adb -s "${ADB_DEV:-127.0.0.1:35559}" install -r build/LTPO165-*.apk
 
 ---
 
-## 2. Architecture Map (v2.3.0)
+## 2. Architecture Map (v2.4.0)
 
 ### Core Engine (Zero Accessibility, Zero Overlay Required, Zero Choreographer)
 | File | Responsibility |
@@ -50,6 +50,13 @@ adb -s "${ADB_DEV:-127.0.0.1:35559}" install -r build/LTPO165-*.apk
 | `src/com/ltpo165/app/Prefs.java` | SharedPreferences wrapper + O(1) banking/UPI payment app exclusion set (GPay, PhonePe, Paytm, Axis, HDFC, SBI, ICICI, Kotak, etc.) + camera detection. |
 | `src/com/ltpo165/app/BootReceiver.java` | Auto-starts engine on `BOOT_COMPLETED` and `MY_PACKAGE_REPLACED` when enabled. |
 | `src/com/ltpo165/app/LtpoTileService.java` | Quick Settings tile with instant 1-tap ON/OFF toggle and FGS failure safety. |
+
+### Optional battery monitor
+
+- `MonitorActivity` owns the two independent switches, display filters, export and history deletion. `MonitorService` is an opt-in foreground service within the same APK. It does not start the engine. Preserve monitoring during stock periods.
+- `MonitorStats` contains interval validation and frame arithmetic. `MonitorStore` handles private SQLite writes, comparisons, retention and CSV on a single worker. Never backfill missed service time or mix stock, 144 and 165 Hz.
+- No alarms, wake locks or screen-off timer. `MotionActivity` observes only its own window while visible and recording. Keep the engine work limited to existing transitions.
+- `bash test.sh` runs engine and monitor assertions. For a smoke test, check recording with the master off, manual mode switches, plug/unplug, lock/unlock, process restart, CSV export and clear. See [evaluation.md](docs/evaluation.md).
 
 ### UI Layer (Codex `ui/refresh` Native Redesign — Dark, Light & System Themes)
 | File | Responsibility |

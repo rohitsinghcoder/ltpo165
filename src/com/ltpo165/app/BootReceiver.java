@@ -15,6 +15,7 @@ public class BootReceiver extends BroadcastReceiver {
                 && !Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
             return;
         }
+        MonitorService.restore(context);
         if (Prefs.isEnabled(context)) {
             if (!LtpoEngineService.start(context)) {
                 try {

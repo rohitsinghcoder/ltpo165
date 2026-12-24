@@ -549,13 +549,16 @@ public class LtpoEngineService extends Service {
             try { engineThread.join(400); } catch (InterruptedException ignored) {}
         }
         detachPillOverlay();
+        boolean released;
         synchronized (rateLock) {
-            if (!vote.release()) Log.w(TAG, "Unconfirmed release on shutdown");
+            released = vote.release();
+            if (!released) Log.w(TAG, "Unconfirmed release on shutdown");
             isHolding = false;
             heldRateId = 0;
             pendingRelease = false;
             currentState = State.OFF;
         }
+        MonitorService.engineStopped(released);
         try {
             NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
             if (nm != null) nm.cancel(NOTIF_ID);
@@ -592,7 +595,7 @@ public class LtpoEngineService extends Service {
     @Override
     protected void dump(FileDescriptor fd, PrintWriter pw, String[] args) {
         Config c = cfg;
-        pw.println("LTPO 165 Engine v2.3.0");
+        pw.println("LTPO 165 Engine v2.4.0");
         pw.println("  state=" + currentState + " holding=" + isHolding + " pendingRelease=" + pendingRelease
                 + " heldRateId=" + heldRateId + " voteMode=" + vote.describe()
                 + " displayListener=" + displayListenerRegistered + " pushEvents=" + displayRefreshEvents);
@@ -645,6 +648,7 @@ public class LtpoEngineService extends Service {
         PowerActivityProbe.invalidatePermissionCache();
         final Config next = new Config(this);
         cfg = next;
+        MonitorService.boundary();
         recomputeCutoff();
         syncBrightnessObserver();
 
@@ -1332,6 +1336,7 @@ public class LtpoEngineService extends Service {
                 boolean ok = vote.hold(rateId);
                 if (ok) {
                     isHolding = true;
+                    MonitorService.vote(true, false);
                     heldRateId = rateId;
                     pendingRelease = false;
                     releaseRetryCount = 0;
@@ -1343,6 +1348,7 @@ public class LtpoEngineService extends Service {
                     recordTransition(nextState, reason);
                     if (DEBUG_LOG) Log.d(TAG, "HOLD rateId=" + rateId + " reason=" + reason);
                 } else {
+                    MonitorService.voteError();
                     holdFailCooldownUntilMs = SystemClock.uptimeMillis() + HOLD_FAIL_COOLDOWN_MS;
                     if (!isHolding) {
                         currentState = State.PARKED_LTPO;
@@ -1372,6 +1378,7 @@ public class LtpoEngineService extends Service {
         boolean needNotify;
         synchronized (rateLock) {
             boolean wasHolding = isHolding;
+            if (wasHolding) MonitorService.vote(false, "false-wake".equals(reason));
             needNotify = wasHolding || pendingRelease || currentState != nextState;
             isHolding = false;
             heldRateId = 0;
@@ -1428,6 +1435,7 @@ public class LtpoEngineService extends Service {
             if (DEBUG_LOG) Log.d(TAG, "RELEASE -> stock LTPO");
         } else {
             pendingRelease = true;
+            MonitorService.voteError();
             Log.w(TAG, "Display release unconfirmed");
         }
     }

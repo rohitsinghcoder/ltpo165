@@ -5,7 +5,7 @@
 
 LTPO 165 requests **165 Hz or 144 Hz during interaction** on the OnePlus 15 with ColorOS 17. When motion settles, it releases the request so ColorOS can choose an efficient idle rate. No root, accessibility service or overlay is required for the core controller.
 
-[Download the latest signed APK](https://github.com/rohitsinghcoder/ltpo165/releases/latest) · [Evaluation and battery study proposal](docs/evaluation.md)
+[Download the latest signed APK](https://github.com/rohitsinghcoder/ltpo165/releases/latest) · [Battery monitor and study guide](docs/evaluation.md)
 
 <p>
   <img src="docs/dark.png" width="310" alt="Dark dashboard with 165 Hz peak and two-second idle delay">
@@ -26,6 +26,21 @@ The service combines Android display changes with ColorOS VRR and GPU readings. 
 - Use the main switch or Quick Settings tile to return to stock control. Choose Dark, Light or System in Settings.
 - **Usage access** enables app identification, exclusions, selected-only mode, game holds, camera detection and payment-app detection. If you configure explicit app restrictions and identification fails, boosts pause until the app is known.
 - The floating indicator is off by default and requires both usage access and overlay permission. Keep it off if you use sensitive apps. Payment detection is best effort. Compatibility with any particular bank or UPI app cannot be guaranteed.
+
+## Battery monitor · v2.4
+
+Open **Battery monitor → Record usage** to opt in. The recorder runs inside LTPO 165 and stays available when the display controller is off. It does not change your refresh settings automatically.
+
+1. With recording on, switch **Dynamic refresh** off for a stock baseline.
+2. Repeat similar activities with **Dynamic refresh** on. Keep your chosen peak and idle delay fixed. For a longer comparison, use stock in weeks 1 and 4 and dynamic in weeks 2 and 3.
+3. Compare whole-phone discharge in mAh/h over 7, 28 or 90 days. Screen-on and screen-off results are separate. The 144/165 Hz filter only selects historical data.
+4. Swipe the **Motion test** scale in each mode while unplugged to compare frame timing in this app on Android 12 or later.
+
+<img src="docs/monitor.png" width="310" alt="Battery monitor with recording off and no history yet">
+
+Charging, unsupported counters and uncertain intervals do not contribute to the drain comparison. Opening the monitor closes the current interval. Stop recording from the monitor or its notification. Data stays in a private local database with a rolling 90-day history. CSV export uses the Android file picker. Clearing history stops recording and leaves any exports intact.
+
+See [measurement details and limitations](docs/evaluation.md) before interpreting a difference as battery savings.
 
 ## Build & Install
 

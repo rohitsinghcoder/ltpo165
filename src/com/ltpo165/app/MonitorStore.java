@@ -1,0 +1,199 @@
+package com.ltpo165.app;
+
+import android.content.ContentValues;
+import android.content.Context;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteOpenHelper;
+import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Log;
+
+import java.io.BufferedWriter;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.io.OutputStreamWriter;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.function.Consumer;
+
+import static com.ltpo165.app.MonitorStats.*;
+
+/** Private, time-bounded interval log. Database operations are serialized off the UI thread. */
+final class MonitorStore extends SQLiteOpenHelper {
+    static final int KEEP_DAYS = 90;
+    private static final ExecutorService IO = Executors.newSingleThreadExecutor();
+    private static MonitorStore instance;
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+
+    static synchronized MonitorStore get(Context c) {
+        if (instance == null) instance = new MonitorStore(c.getApplicationContext());
+        return instance;
+    }
+
+    private final Context app;
+    private MonitorStore(Context app) {
+        super(app, "monitor.db", null, 1);
+        this.app = app;
+    }
+
+    @Override public void onCreate(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE intervals (end_utc_ms INTEGER, duration_ms INTEGER, peak_hz INTEGER,"
+                + " interactive INTEGER, quality TEXT, drain_uah INTEGER, cpu_ms INTEGER,"
+                + " peak_ms INTEGER, boosts INTEGER, vote_errors INTEGER, false_wakes INTEGER,"
+                + " power_probes INTEGER, battery_tenths_c INTEGER, brightness_raw INTEGER,"
+                + " thermal_status INTEGER, battery_pct INTEGER, saver INTEGER, idle_ms INTEGER,"
+                + " precision_mode INTEGER, frames INTEGER, late_frames INTEGER, frame_ns INTEGER,"
+                + " lost_reports INTEGER, frame_bins TEXT)");
+        db.execSQL("CREATE INDEX by_end ON intervals(end_utc_ms)");
+    }
+
+    @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
+        throw new IllegalStateException("Unknown monitor schema");
+    }
+
+    private SQLiteDatabase open() {
+        SQLiteDatabase db = getWritableDatabase();
+        db.delete("intervals", "end_utc_ms < ?", new String[]{
+                Long.toString(System.currentTimeMillis() - KEEP_DAYS * DAY)});
+        return db;
+    }
+
+    void write(Reading a, Reading b, Totals t) {
+        IO.execute(() -> {
+            try {
+                Reason reason = classify(a, b);
+                long duration = b.elapsed - a.elapsed;
+                if (duration <= 0 || reason == Reason.POWER) return;
+                ContentValues v = new ContentValues();
+                v.put("end_utc_ms", b.wall);
+                v.put("duration_ms", duration);
+                v.put("peak_hz", a.mode);
+                v.put("interactive", a.interactive);
+                v.put("quality", reason.name());
+                if (reason == Reason.VALID) v.put("drain_uah", a.charge - b.charge);
+                v.put("cpu_ms", Math.max(0, b.cpu - a.cpu));
+                v.put("peak_ms", Math.min(duration, t.peak));
+                v.put("boosts", t.boosts);
+                v.put("vote_errors", t.failures);
+                v.put("false_wakes", t.falseWakes);
+                v.put("power_probes", Math.max(0, b.dumps - a.dumps));
+                if (a.temperature != Integer.MIN_VALUE) v.put("battery_tenths_c", a.temperature);
+                if (a.brightness >= 0) v.put("brightness_raw", a.brightness);
+                v.put("thermal_status", a.thermal);
+                v.put("battery_pct", a.level);
+                v.put("saver", a.saver);
+                v.put("idle_ms", a.idleMs);
+                v.put("precision_mode", a.precision);
+                v.put("frames", t.frames);
+                v.put("late_frames", t.late);
+                v.put("frame_ns", t.frameNanos);
+                v.put("lost_reports", t.lost);
+                if (t.frames > 0) v.put("frame_bins", t.histogram());
+                open().insertOrThrow("intervals", null, v);
+            } catch (RuntimeException e) {
+                Log.w("LTPO165", "Monitor write failed", e);
+                MAIN.post(MonitorService::storageFailure);
+            }
+        });
+    }
+
+    static final class Report {
+        final Totals stock = new Totals(), dynamic = new Totals();
+        long ignoredMs;
+        int intervals;
+    }
+
+    void read(int days, int peak, boolean interactive, Consumer<Report> done) {
+        IO.execute(() -> {
+            try {
+                Report r = new Report();
+                String sql = "SELECT peak_hz, quality, count(*), sum(duration_ms), sum(drain_uah),"
+                        + " sum(cpu_ms), sum(peak_ms), sum(boosts), sum(vote_errors), sum(false_wakes),"
+                        + " sum(power_probes), sum(frames), sum(late_frames), sum(frame_ns), sum(lost_reports),"
+                        + " sum(battery_tenths_c*duration_ms)*0.1/sum(CASE WHEN battery_tenths_c IS NOT NULL THEN duration_ms END),"
+                        + " sum(brightness_raw*duration_ms)*1.0/sum(CASE WHEN brightness_raw IS NOT NULL THEN duration_ms END)"
+                        + " FROM intervals WHERE end_utc_ms >= ? AND interactive = ? AND peak_hz IN (-1,0,?)"
+                        + " GROUP BY peak_hz, quality";
+                String[] args = {Long.toString(System.currentTimeMillis() - days * DAY),
+                        interactive ? "1" : "0", Integer.toString(peak)};
+                SQLiteDatabase db = open();
+                try (Cursor c = db.rawQuery(sql, args)) {
+                    while (c.moveToNext()) {
+                        if (!"VALID".equals(c.getString(1))) {
+                            r.ignoredMs += c.getLong(3);
+                            continue;
+                        }
+                        Totals t = c.getInt(0) == STOCK ? r.stock : r.dynamic;
+                        r.intervals += c.getInt(2);
+                        t.ms = c.getLong(3);
+                        t.uah = c.getLong(4);
+                        t.cpu = c.getLong(5);
+                        t.peak = c.getLong(6);
+                        t.boosts = c.getLong(7);
+                        t.failures = c.getLong(8);
+                        t.falseWakes = c.getLong(9);
+                        t.dumps = c.getLong(10);
+                        t.frames = c.getLong(11);
+                        t.late = c.getLong(12);
+                        t.frameNanos = c.getLong(13);
+                        t.lost = c.getLong(14);
+                        t.temperature = c.isNull(15) ? Double.NaN : c.getDouble(15);
+                        t.brightness = c.isNull(16) ? Double.NaN : c.getDouble(16);
+                    }
+                }
+                if (r.stock.frames + r.dynamic.frames > 0) {
+                    try (Cursor c = db.rawQuery("SELECT peak_hz, frame_bins FROM intervals"
+                            + " WHERE end_utc_ms >= ? AND interactive = ? AND peak_hz IN (0,?)"
+                            + " AND quality = 'VALID' AND frame_bins IS NOT NULL", args)) {
+                        while (c.moveToNext()) {
+                            Totals t = c.getInt(0) == STOCK ? r.stock : r.dynamic;
+                            t.merge(c.getString(1));
+                        }
+                    }
+                }
+                MAIN.post(() -> done.accept(r));
+            } catch (RuntimeException e) {
+                Log.w("LTPO165", "Monitor read failed", e);
+                MAIN.post(() -> done.accept(null));
+            }
+        });
+    }
+
+    void clear(Consumer<Boolean> done) {
+        IO.execute(() -> {
+            try {
+                getWritableDatabase().delete("intervals", null, null);
+                MAIN.post(() -> done.accept(true));
+            } catch (RuntimeException e) {
+                MAIN.post(() -> done.accept(false));
+            }
+        });
+    }
+
+    void export(Uri uri, Consumer<Boolean> done) {
+        IO.execute(() -> {
+            try (Cursor rows = open().rawQuery("SELECT * FROM intervals ORDER BY end_utc_ms", null);
+                 OutputStream out = app.getContentResolver().openOutputStream(uri, "wt")) {
+                if (out == null) throw new IOException("No output stream");
+                try (BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(out, StandardCharsets.UTF_8))) {
+                    writer.write(String.join(",", rows.getColumnNames()));
+                    writer.newLine();
+                    while (rows.moveToNext()) {
+                        // Columns contain only numbers, fixed enums and space-separated bin counts.
+                        for (int i = 0; i < rows.getColumnCount(); i++) {
+                            if (i > 0) writer.write(',');
+                            if (!rows.isNull(i)) writer.write(rows.getString(i));
+                        }
+                        writer.newLine();
+                    }
+                }
+                MAIN.post(() -> done.accept(true));
+            } catch (IOException | RuntimeException e) {
+                MAIN.post(() -> done.accept(false));
+            }
+        });
+    }
+}

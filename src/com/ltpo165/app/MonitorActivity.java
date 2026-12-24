@@ -1,0 +1,315 @@
+package com.ltpo165.app;
+
+import android.app.AlertDialog;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.os.Build;
+import android.os.Bundle;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.util.Locale;
+
+import static com.ltpo165.app.MonitorStats.*;
+
+/** Recording and display control deliberately have different switches. */
+public final class MonitorActivity extends Ui {
+    private static final int EXPORT = 24;
+    private static final int[] WINDOWS = {7, 28, 90};
+    private int window, peak, generation;
+    private boolean interactive, resumed;
+    private Toggle recorder, dynamic;
+    private TextView status, insight, guidance, coverage;
+    private final TextView[] names = new TextView[2], rates = new TextView[2], hours = new TextView[2];
+    private final Bar[] bars = new Bar[2];
+    private LinearLayout detail;
+    private AlertDialog dialog;
+    private LtpoEngineService.StateListener controller;
+
+    @Override protected void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        page("Battery monitor");
+        scroll();
+        window = saved == null ? 1 : saved.getInt("window", 1);
+        peak = saved == null ? Prefs.rateIdToHz(Prefs.getPeakRateId(this)) : saved.getInt("peak");
+        interactive = saved == null || saved.getBoolean("interactive", true);
+
+        LinearLayout controls = panel();
+        recorder = toggle(controls, R.drawable.ic_monitor, "Record usage", null,
+                MonitorService.wanted(this), this::toggleRecording);
+        status = label("", 14, palette.secondary, false);
+        status.setPadding(dp(18), 0, dp(18), dp(15));
+        controls.addView(status, full());
+        divider(controls, 18);
+        dynamic = toggle(controls, R.drawable.ic_rate, "Dynamic refresh", "Switch off for a stock baseline",
+                Prefs.isEnabled(this), checked -> {
+                    Prefs.setEnabled(this, checked);
+                    Controller.changed(this);
+                    refresh();
+                });
+
+        section("Compare");
+        body.addView(new Choices(new String[]{"7 days", "28 days", "90 days"}, window, i -> {
+            window = i;
+            load();
+        }), full());
+        gap(body, 10);
+        LinearLayout comparison = panel();
+        comparison.setPadding(dp(16), dp(16), dp(16), dp(16));
+        comparison.addView(new Choices(new String[]{"Screen on", "Screen off"}, interactive ? 0 : 1,
+                i -> { interactive = i == 0; load(); }), full());
+        gap(comparison, 18);
+        insight = label("Reading history…", 23, palette.ink, true);
+        comparison.addView(insight, full());
+        guidance = label("", 14, palette.secondary, false);
+        guidance.setPadding(0, dp(5), 0, dp(4));
+        comparison.addView(guidance, full());
+        for (int i = 0; i < 2; i++) {
+            gap(comparison, 16);
+            LinearLayout line = row();
+            names[i] = label("", 15, palette.ink, true);
+            rates[i] = label("—", 15, palette.ink, true);
+            rates[i].setGravity(Gravity.END);
+            line.addView(names[i], weight());
+            line.addView(rates[i]);
+            comparison.addView(line, full());
+            gap(comparison, 8);
+            bars[i] = new Bar(i == 0 ? palette.secondary : palette.accent);
+            comparison.addView(bars[i], -1, dp(8));
+            gap(comparison, 6);
+            hours[i] = label("", 13, palette.secondary, false);
+            comparison.addView(hours[i], full());
+        }
+        gap(comparison, 16);
+        divider(comparison, 0);
+        gap(comparison, 12);
+        comparison.addView(label("Compare stock with", 14, palette.secondary, false));
+        gap(comparison, 8);
+        comparison.addView(new Choices(new String[]{"144 Hz", "165 Hz"}, peak == 144 ? 0 : 1,
+                i -> { peak = i == 0 ? 144 : 165; load(); }), full());
+        coverage = label("", 13, palette.secondary, false);
+        coverage.setPadding(0, dp(12), 0, 0);
+        comparison.addView(coverage, full());
+        section("Performance");
+        detail = panel();
+        detail.setPadding(dp(16), dp(16), dp(16), dp(16));
+        gap(body, 12);
+        link(panel(), R.drawable.ic_motion, "Motion test", "Swipe to compare frame timing",
+                v -> startActivity(new Intent(this, MotionActivity.class)));
+        section("Study guide");
+        note(body, "Leave recording on for four weeks. Use stock for week 1, dynamic for weeks 2 and 3, then stock for week 4. Switch manually and keep brightness, phone use and idle delay similar.");
+        note(body, "Drain covers the whole phone while unplugged. Screen on means Android is interactive. CPU time includes this app’s UI, controller and monitor. Peak time tracks how long a boost was requested.");
+        section("Local history");
+        LinearLayout history = panel();
+        link(history, R.drawable.ic_tileadd, "Export CSV", "All intervals from the last 90 days", v -> export());
+        divider(history, 52);
+        link(history, R.drawable.ic_timer, "Clear history", "Stop recording and remove local samples", v -> clear());
+        note(body, "History stays on this phone. The monitor saves no app names or screen content. Old intervals expire after 90 days when history is next accessed.");
+    }
+
+    private void toggleRecording(boolean enabled) {
+        if (enabled) {
+            MonitorService.enable(this);
+            if (Build.VERSION.SDK_INT >= 33 && MonitorService.wanted(this)
+                    && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                            != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 1);
+            }
+        } else MonitorService.disable(this);
+        refresh();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        resumed = true;
+        controller = Controller.addListener(this::updateControls);
+        MonitorService.restore(this);
+        MonitorService.boundary();
+        MonitorService.listen(this::refresh);
+        refresh();
+    }
+
+    @Override protected void onPause() {
+        resumed = false;
+        generation++;
+        MonitorService.listen(null);
+        Controller.removeListener(controller);
+        super.onPause();
+    }
+
+    @Override protected void onDestroy() {
+        if (dialog != null) dialog.dismiss();
+        super.onDestroy();
+    }
+
+    @Override protected void onSaveInstanceState(Bundle out) {
+        out.putInt("window", window);
+        out.putInt("peak", peak);
+        out.putBoolean("interactive", interactive);
+        super.onSaveInstanceState(out);
+    }
+
+    private void updateControls() {
+        if (!resumed) return;
+        dynamic.setChecked(Prefs.isEnabled(this));
+        recorder.setChecked(MonitorService.wanted(this));
+        String description = MonitorService.status(this);
+        if (!MonitorService.wanted(this)) description = "Compare both modes while unplugged.";
+        else if (MonitorService.recording()) description = "Recording enabled · " + description;
+        else description = "Waiting for Android · Toggle recording to retry.";
+        if (!description.contentEquals(status.getText())) status.setText(description);
+    }
+
+    private void refresh() {
+        if (!resumed) return;
+        updateControls();
+        load();
+    }
+
+    private void load() {
+        int request = ++generation;
+        MonitorStore.get(this).read(WINDOWS[window], peak, interactive, report -> {
+            if (resumed && generation == request) render(report);
+        });
+    }
+
+    private void render(MonitorStore.Report report) {
+        boolean failed = report == null;
+        if (failed) report = new MonitorStore.Report();
+        Totals a = report.stock, b = report.dynamic;
+        double diff = delta(a, b);
+        String mode = peak + " Hz";
+        if (failed) {
+            insight.setText("History unavailable");
+            guidance.setText("Check available storage and reopen this screen.");
+        } else if (!Double.isFinite(diff)) {
+            insight.setText(a.ms == 0 && b.ms == 0 && !MonitorService.recording()
+                    ? "Start a comparison" : "Building a baseline");
+            guidance.setText("Collect at least an hour of measured drain in each mode. Lower mAh/h means less battery used.");
+        } else {
+            insight.setText(Math.abs(diff) < .05 ? "Similar drain" :
+                    fmt("%.1f%% %s drain", Math.abs(diff), diff < 0 ? "less" : "more"));
+            guidance.setText(mode + " compared with stock. Different workloads can change this result.");
+        }
+        double max = Math.max(a.ms == 0 ? 0 : a.drain(), b.ms == 0 ? 0 : b.drain());
+        for (int i = 0; i < 2; i++) {
+            Totals t = i == 0 ? a : b;
+            names[i].setText(i == 0 ? "Stock" : mode);
+            rates[i].setText(t.ms < 60_000 ? "—" : fmt("%.1f mAh/h", t.drain()));
+            hours[i].setText(t.ms == 0 ? "No samples yet" : duration(t.ms) + fmt("  ·  %.1f mAh", t.uah / 1000.0));
+            bars[i].set(t.ms >= 60_000 && max > 0 ? (float) (t.drain() / max) : 0);
+        }
+        coverage.setText(report.intervals + (report.intervals == 1 ? " valid interval · " : " valid intervals · ") + duration(report.ignoredMs)
+                + " excluded\nThis filter only changes the comparison.");
+        detail.removeAllViews();
+        metric("", "Stock", mode);
+        metric("App CPU", measure(a.cpuSecondsPerHour(), " s/h"), measure(b.cpuSecondsPerHour(), " s/h"));
+        metric("Battery temp", measure(a.temperature, " °C"), measure(b.temperature, " °C"));
+        if (interactive) {
+            metric("Brightness¹", raw(a.brightness), raw(b.brightness));
+            metric("Peak time", "—", measure(b.peakPercent(), "%"));
+            metric("Boosts", "—", count(b, b.boosts));
+            metric("False wakes", "—", count(b, b.falseWakes));
+            metric("Vote errors", "—", count(b, b.failures));
+            metric("Power probes", "—", count(b, b.dumps));
+            note(detail, "¹ Average Android brightness setting, in device units. Try to match brightness in both modes.");
+            divider(detail, 0);
+            gap(detail, 8);
+            metric("Test frames", count(a, a.frames), count(b, b.frames));
+            metric("Mean frame", measure(a.frameMs(), " ms"), measure(b.frameMs(), " ms"));
+            metric("95th percentile", tail(a), tail(b));
+            metric("Past deadline", measure(a.missedPercent(), "%"), measure(b.missedPercent(), "%"));
+            metric("Lost reports", count(a, a.lost), count(b, b.lost));
+            note(detail, "Only Motion test scrolls on Android 12 or later. A frame past its deadline took longer than Android allowed. Lost timing reports are separate from dropped frames.");
+        }
+    }
+
+    private static String raw(double value) { return Double.isFinite(value) ? fmt("%.0f", value) : "—"; }
+
+    private static String tail(Totals t) {
+        double p95 = t.p95();
+        return p95 >= 128 ? ">127.5 ms" : measure(p95, " ms");
+    }
+
+    private static String fmt(String format, Object... args) {
+        return String.format(Locale.getDefault(), format, args);
+    }
+
+    private static String duration(long ms) {
+        if (ms < 60_000) return ms > 0 ? "<1 min" : "0 min";
+        if (ms < HOUR) return ms / 60_000 + " min";
+        return fmt("%d h %02d min", ms / HOUR, ms / 60_000 % 60);
+    }
+
+    private static String count(Totals t, long value) { return t.ms == 0 ? "—" : String.valueOf(value); }
+    private static String measure(double value, String suffix) {
+        return Double.isFinite(value) ? fmt("%.1f", value) + suffix : "—";
+    }
+
+    private void metric(String name, String a, String b) {
+        LinearLayout line = row();
+        line.setPadding(0, dp(7), 0, dp(7));
+        LinearLayout.LayoutParams left = weight();
+        left.weight = 1.35f;
+        line.addView(label(name, 14, palette.secondary, false), left);
+        for (String text : new String[]{a, b}) {
+            TextView value = label(text, 14, palette.ink, true);
+            value.setGravity(Gravity.END);
+            line.addView(value, weight());
+        }
+        detail.addView(line, full());
+    }
+
+    private class Bar extends View {
+        final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final int color;
+        float amount;
+        Bar(int color) { super(MonitorActivity.this); this.color = color; }
+        void set(float amount) { this.amount = amount; invalidate(); }
+        @Override protected void onDraw(Canvas canvas) {
+            float radius = getHeight() / 2f;
+            paint.setColor(palette.divider);
+            canvas.drawRoundRect(0, 0, getWidth(), getHeight(), radius, radius, paint);
+            paint.setColor(color);
+            canvas.drawRoundRect(0, 0, getWidth() * amount, getHeight(), radius, radius, paint);
+        }
+    }
+
+    private void export() {
+        Intent save = new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("text/csv")
+                .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE, "LTPO165-history.csv");
+        try { startActivityForResult(save, EXPORT); }
+        catch (android.content.ActivityNotFoundException e) { toast("No file picker available"); }
+    }
+
+    @Override protected void onActivityResult(int code, int result, Intent data) {
+        super.onActivityResult(code, result, data);
+        if (code == EXPORT && result == RESULT_OK && data != null && data.getData() != null) {
+            MonitorService.boundary();
+            MonitorStore.get(this).export(data.getData(), ok -> toast(ok ? "CSV saved" : "Could not save CSV"));
+        }
+    }
+
+    private void clear() {
+        if (dialog != null) dialog.dismiss();
+        dialog = new AlertDialog.Builder(this).setTitle("Clear monitor history?")
+                .setMessage("This stops recording and deletes local measurements. Your refresh settings and exported files stay unchanged.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Clear history", (d, i) -> {
+                    MonitorService.disable(this);
+                    MonitorStore.get(this).clear(ok -> {
+                        toast(ok ? "History cleared" : "Could not clear history");
+                        refresh();
+                    });
+                }).show();
+    }
+
+    private void toast(String message) {
+        Toast.makeText(getApplicationContext(), message, Toast.LENGTH_SHORT).show();
+    }
+}
