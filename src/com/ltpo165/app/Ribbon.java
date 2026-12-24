@@ -14,6 +14,13 @@ final class Ribbon extends View {
     private final Path[] folds = new Path[46];
     private final Shader[] shades = new Shader[folds.length];
     private final boolean light;
+    private float angle, size = 1;
+
+    void turn(float position, float lift) {
+        angle = (position - 1) * 12 + lift * 2;
+        size = .94f + position * .06f + .045f * lift;
+        invalidate();
+    }
 
     Ribbon(Context context, boolean light) {
         super(context);
@@ -51,9 +58,15 @@ final class Ribbon extends View {
 
     @Override protected void onDraw(Canvas c) {
         if (folds[0] == null) return;
+        c.save();
+        float x = getWidth() * .97f;
+        float y = getHeight() + Math.min(getWidth() * .49f, getHeight() * .84f) * .12f;
+        c.rotate(angle, x, y);
+        c.scale(size, size, x, y);
         for (int i = 0; i < folds.length; i++) {
             paint.setShader(shades[i]);
             c.drawPath(folds[i], paint);
         }
+        c.restore();
     }
 }

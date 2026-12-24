@@ -19,7 +19,13 @@ import static com.ltpo165.app.MonitorStats.*;
 
 /** Recording and display control deliberately have different switches. */
 public final class MonitorActivity extends Ui {
-    private static final int EXPORT = 24;
+    private static final int EXPORT = 24, TEST = 25;
+    private static final int[] DELAYS = {0, 1000, 1500, 2000, 3000, 5000};
+    private static final String[] DELAY_LABELS = {"Any", "1", "1.5", "2", "3", "5"};
+    private static final String[] SURFACES = {"Everyday", "Gray test", "Light test"};
+    private int surface, brightness, night, delay, auto;
+    private TextView summary;
+    private Choices states, peaks;
     private static final int[] WINDOWS = {7, 28, 90};
     private int window, peak, generation;
     private boolean interactive, resumed;
@@ -39,6 +45,13 @@ public final class MonitorActivity extends Ui {
         peak = saved == null ? Prefs.rateIdToHz(Prefs.getPeakRateId(this)) : saved.getInt("peak");
         interactive = saved == null || saved.getBoolean("interactive", true);
 
+        if (saved != null) {
+            auto = saved.getInt("auto");
+            surface = saved.getInt("surface");
+            brightness = saved.getInt("brightness");
+            night = saved.getInt("night");
+            delay = saved.getInt("delay");
+        }
         LinearLayout controls = panel();
         recorder = toggle(controls, R.drawable.ic_monitor, "Record usage", null,
                 MonitorService.wanted(this), this::toggleRecording);
@@ -61,8 +74,9 @@ public final class MonitorActivity extends Ui {
         gap(body, 10);
         LinearLayout comparison = panel();
         comparison.setPadding(dp(16), dp(16), dp(16), dp(16));
-        comparison.addView(new Choices(new String[]{"Screen on", "Screen off"}, interactive ? 0 : 1,
-                i -> { interactive = i == 0; load(); }), full());
+        states = new Choices(new String[]{"Screen on", "Screen off"}, interactive ? 0 : 1,
+                i -> { interactive = i == 0; load(); });
+        comparison.addView(states, full());
         gap(comparison, 18);
         insight = label("Reading history…", 23, palette.ink, true);
         comparison.addView(insight, full());
@@ -90,11 +104,22 @@ public final class MonitorActivity extends Ui {
         gap(comparison, 12);
         comparison.addView(label("Compare stock with", 14, palette.secondary, false));
         gap(comparison, 8);
-        comparison.addView(new Choices(new String[]{"144 Hz", "165 Hz"}, peak == 144 ? 0 : 1,
-                i -> { peak = i == 0 ? 144 : 165; load(); }), full());
+        peaks = new Choices(new String[]{"144 Hz", "165 Hz"}, peak == 144 ? 0 : 1,
+                i -> { peak = i == 0 ? 144 : 165; load(); });
+        comparison.addView(peaks, full());
         coverage = label("", 13, palette.secondary, false);
         coverage.setPadding(0, dp(12), 0, 0);
         comparison.addView(coverage, full());
+        gap(body, 12);
+        LinearLayout context = panel();
+        summary = label("", 14, palette.secondary, false);
+        summary.setPadding(dp(18), 0, dp(18), dp(14));
+        link(context, R.drawable.ic_settings, "Match conditions", null, v -> filterDialog());
+        context.addView(summary, full());
+        summarize();
+        divider(context, 18);
+        link(context, R.drawable.ic_moon, "Still display test", "Compare dark gray and light backgrounds",
+                v -> startTest());
         section("Performance");
         detail = panel();
         detail.setPadding(dp(16), dp(16), dp(16), dp(16));
@@ -148,6 +173,11 @@ public final class MonitorActivity extends Ui {
     }
 
     @Override protected void onSaveInstanceState(Bundle out) {
+        out.putInt("auto", auto);
+        out.putInt("surface", surface);
+        out.putInt("brightness", brightness);
+        out.putInt("night", night);
+        out.putInt("delay", delay);
         out.putInt("window", window);
         out.putInt("peak", peak);
         out.putBoolean("interactive", interactive);
@@ -173,7 +203,10 @@ public final class MonitorActivity extends Ui {
 
     private void load() {
         int request = ++generation;
-        MonitorStore.get(this).read(WINDOWS[window], peak, interactive, report -> {
+        summarize();
+        Filter filter = new Filter(interactive ? surface : EVERYDAY, interactive ? brightness - 1 : -1,
+                night - 1, DELAYS[delay], interactive ? auto - 1 : -1);
+        MonitorStore.get(this).read(WINDOWS[window], peak, interactive, filter, report -> {
             if (resumed && generation == request) render(report);
         });
     }
@@ -187,6 +220,9 @@ public final class MonitorActivity extends Ui {
         if (failed) {
             insight.setText("History unavailable");
             guidance.setText("Check available storage and reopen this screen.");
+        } else if (interactive && surface != EVERYDAY) {
+            insight.setText(SURFACES[surface]);
+            guidance.setText("One-minute runs are sensitive to battery gauge rounding. Compare repeated tests at the same brightness.");
         } else if (!Double.isFinite(diff)) {
             insight.setText(a.ms == 0 && b.ms == 0 && !MonitorService.recording()
                     ? "Start a comparison" : "Building a baseline");
@@ -215,9 +251,11 @@ public final class MonitorActivity extends Ui {
             metric("Peak time", "—", measure(b.peakPercent(), "%"));
             metric("Boosts", "—", count(b, b.boosts));
             metric("False wakes", "—", count(b, b.falseWakes));
-            metric("Vote errors", "—", count(b, b.failures));
+            metric("Request errors", "—", count(b, b.failures));
+            if (b.failures > 0) note(detail, "Some display requests failed. Compare peak time and check controller status before judging this setting.");
             metric("Power probes", "—", count(b, b.dumps));
             note(detail, "¹ Average Android brightness setting, in device units. Try to match brightness in both modes.");
+            if (surface != EVERYDAY) return;
             divider(detail, 0);
             gap(detail, 8);
             metric("Test frames", count(a, a.frames), count(b, b.frames));
@@ -225,7 +263,7 @@ public final class MonitorActivity extends Ui {
             metric("95th percentile", tail(a), tail(b));
             metric("Past deadline", measure(a.missedPercent(), "%"), measure(b.missedPercent(), "%"));
             metric("Lost reports", count(a, a.lost), count(b, b.lost));
-            note(detail, "Only Motion test scrolls on Android 12 or later. A frame past its deadline took longer than Android allowed. Lost timing reports are separate from dropped frames.");
+            note(detail, "Frame timing covers scrolling in Motion test on Android 12 or later. Glitches in other apps are outside this measurement. Lost timing reports are separate from dropped frames.");
         }
     }
 
@@ -280,6 +318,71 @@ public final class MonitorActivity extends Ui {
         }
     }
 
+    private void summarize() {
+        String text = interactive ? SURFACES[surface] : "Screen off";
+        if (interactive && brightness != 0) text += brightness == 1 ? " · Dim" : " · Higher brightness";
+        if (interactive && auto != 0) text += auto == 1 ? " · Manual" : " · Auto";
+        if (night != 0) text += night == 1 ? " · Light mode" : " · Dark mode";
+        if (delay != 0) text += " · " + DELAY_LABELS[delay] + " s delay";
+        if ((!interactive || (brightness == 0 && auto == 0)) && night == 0 && delay == 0) text += " · All settings";
+        summary.setText(text);
+    }
+
+    private void filterDialog() {
+        int[] values = {surface, brightness, night, delay, auto};
+        android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+        LinearLayout content = column();
+        content.setPadding(dp(16), dp(4), dp(16), dp(12));
+        scroll.addView(content);
+        if (interactive) {
+            note(content, "Background");
+            content.addView(new Choices(SURFACES, surface, i -> values[0] = i), full());
+            note(content, "Brightness at both ends of the interval");
+            content.addView(new Choices(new String[]{"Any", "Dim", "Higher"}, brightness,
+                    i -> values[1] = i), full());
+            note(content, "Dim uses the low light guard threshold. Auto brightness can change the actual light output.");
+            note(content, "Brightness control");
+            content.addView(new Choices(new String[]{"Any", "Manual", "Auto"}, auto,
+                    i -> values[4] = i), full());
+        }
+        note(content, "System theme");
+        content.addView(new Choices(new String[]{"Any", "Light", "Dark"}, night, i -> values[2] = i), full());
+        note(content, "System theme cannot identify the color of another app’s screen.");
+        note(content, "Dynamic idle delay in seconds");
+        content.addView(new Choices(DELAY_LABELS, delay, i -> values[3] = i), full());
+        dialog = new AlertDialog.Builder(this).setTitle("Match conditions").setView(scroll)
+                .setNegativeButton("Cancel", null)
+                .setNeutralButton("Reset", (d, i) -> {
+                    surface = brightness = night = delay = auto = 0;
+                    load();
+                }).setPositiveButton("Apply", (d, i) -> {
+                    surface = values[0];
+                    brightness = values[1];
+                    night = values[2];
+                    delay = values[3];
+                    auto = values[4];
+                    load();
+                }).show();
+    }
+
+    private void startTest() {
+        if (!MonitorService.recording()) { toast("Turn on Record usage first."); return; }
+        if (MonitorService.pluggedIn()) { toast("Unplug the phone first."); return; }
+        if (Prefs.isShowPill(this)) { toast("Turn off the floating indicator for this test."); return; }
+        int[] choice = {GRAY};
+        LinearLayout content = column();
+        content.setPadding(dp(18), dp(12), dp(18), dp(8));
+        content.addView(new Choices(new String[]{"Dark gray", "Light"}, 0, i -> choice[0] = i), full());
+        note(content, "Unplug the phone and set a comfortable fixed brightness. For 70 seconds the screen stays on with just the selected color. Tap to stop early.");
+        note(content, "The first 10 seconds let refresh settle. Repeat with the other color at the same brightness. This measures battery drain and samples ColorOS rates. Physical panel Hz remains unknown.");
+        android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+        scroll.addView(content);
+        dialog = new AlertDialog.Builder(this).setTitle("Still display test").setView(scroll)
+                .setNegativeButton("Cancel", null).setPositiveButton("Start test", (d, i) ->
+                        startActivityForResult(new Intent(this, SurfaceTestActivity.class)
+                                .putExtra("surface", choice[0]), TEST)).show();
+    }
+
     private void export() {
         Intent save = new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("text/csv")
                 .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE, "LTPO165-history.csv");
@@ -289,6 +392,26 @@ public final class MonitorActivity extends Ui {
 
     @Override protected void onActivityResult(int code, int result, Intent data) {
         super.onActivityResult(code, result, data);
+        if (code == TEST && result == RESULT_OK && data != null) {
+            surface = data.getIntExtra("surface", EVERYDAY);
+            brightness = night = delay = auto = 0;
+            interactive = true;
+            states.select(0);
+            int testedPeak = data.getIntExtra("peak", 0);
+            if (testedPeak > 0) {
+                peak = testedPeak;
+                peaks.select(peak == 144 ? 0 : 1);
+            }
+            int render = data.getIntExtra("render", 0), mode = data.getIntExtra("mode", 0);
+            int setting = data.getIntExtra("brightness", -1);
+            String message = (setting >= 0 ? "Brightness setting " + setting + ". " : "")
+                    + (render > 0 && mode > 0 ? "ColorOS reported " + render + " Hz rendering in a "
+                    + mode + " Hz mode. " : "ColorOS rates unavailable. ")
+                    + "The panel’s physical refresh can be lower. The comparison now shows this background.";
+            dialog = new AlertDialog.Builder(this).setTitle(SURFACES[surface] + " complete")
+                    .setMessage(message).setPositiveButton("Done", null).show();
+            load();
+        }
         if (code == EXPORT && result == RESULT_OK && data != null && data.getData() != null) {
             MonitorService.boundary();
             MonitorStore.get(this).export(data.getData(), ok -> toast(ok ? "CSV saved" : "Could not save CSV"));

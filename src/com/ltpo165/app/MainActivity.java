@@ -14,7 +14,9 @@ import static android.view.ViewGroup.LayoutParams.*;
 
 public class MainActivity extends Ui {
     private static final long[] DELAYS = {1000, 1500, 2000, 3000, 5000};
-    private TextView rate, status, appSummary, recording;
+    private FrameLayout rate;
+    private TextView status, appSummary, recording;
+    private Ribbon dial;
     private View dot;
     private Toggle master, pill;
     private boolean pillRequested, awaitingUsage;
@@ -76,7 +78,8 @@ public class MainActivity extends Ui {
         FrameLayout hero = new FrameLayout(this);
         hero.setBackground(surface(palette.hero, 22));
         hero.setClipToOutline(true);
-        hero.addView(new Ribbon(this, palette.light), MATCH_PARENT, MATCH_PARENT);
+        dial = new Ribbon(this, palette.light);
+        hero.addView(dial, MATCH_PARENT, MATCH_PARENT);
         LinearLayout box = column();
         box.setPadding(dp(20), dp(10), dp(16), dp(20));
         LinearLayout top = row();
@@ -91,12 +94,17 @@ public class MainActivity extends Ui {
         gap(box, 4);
         LinearLayout figure = row();
         figure.setGravity(Gravity.BOTTOM);
-        rate = label("", 92, palette.ink, false);
-        rate.setTypeface(android.graphics.Typeface.create("sans-serif-light", android.graphics.Typeface.NORMAL));
-        rate.setLetterSpacing(-.065f);
-        rate.setSingleLine();
+        rate = new FrameLayout(this);
         float width = getResources().getConfiguration().screenWidthDp;
-        rate.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, Math.min(82, width * .19f));
+        for (String digits : new String[]{"144", "165"}) {
+            TextView number = label(digits, 82, palette.ink, false);
+            number.setTypeface(android.graphics.Typeface.create("sans-serif-light", android.graphics.Typeface.NORMAL));
+            number.setLetterSpacing(-.065f);
+            number.setSingleLine();
+            number.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            number.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, Math.min(82, width * .19f));
+            rate.addView(number, WRAP_CONTENT, WRAP_CONTENT);
+        }
         figure.addView(rate, WRAP_CONTENT, WRAP_CONTENT);
         LinearLayout units = column();
         units.setPadding(dp(8), 0, 0, dp(Math.min(12, width * .028f)));
@@ -133,6 +141,16 @@ public class MainActivity extends Ui {
             Prefs.setPeakRateId(this, index == 1 ? Prefs.RATE_165 : Prefs.RATE_144);
             Controller.changed(this);
             showRate();
+        });
+        rates.follow((position, lift) -> {
+            float p = Math.max(0, Math.min(1, position));
+            for (int i = 0; i <= 1; i++) {
+                View digits = rate.getChildAt(i);
+                float offset = i - p;
+                digits.setTranslationY(offset * rate.getHeight() * .85f);
+                digits.setAlpha(1 - Math.abs(offset));
+            }
+            dial.turn(position, lift);
         });
         if (small) {
             choicesBelow(tuning, rates);
@@ -212,7 +230,6 @@ public class MainActivity extends Ui {
 
     private void showRate() {
         String hz = String.valueOf(Prefs.rateIdToHz(Prefs.getPeakRateId(this)));
-        rate.setText(hz);
         rate.setContentDescription("Peak rate " + hz + " hertz");
     }
 

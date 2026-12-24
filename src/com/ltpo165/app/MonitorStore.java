@@ -35,7 +35,7 @@ final class MonitorStore extends SQLiteOpenHelper {
 
     private final Context app;
     private MonitorStore(Context app) {
-        super(app, "monitor.db", null, 1);
+        super(app, "monitor.db", null, 2);
         this.app = app;
     }
 
@@ -48,10 +48,21 @@ final class MonitorStore extends SQLiteOpenHelper {
                 + " precision_mode INTEGER, frames INTEGER, late_frames INTEGER, frame_ns INTEGER,"
                 + " lost_reports INTEGER, frame_bins TEXT)");
         db.execSQL("CREATE INDEX by_end ON intervals(end_utc_ms)");
+        addConditions(db);
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-        throw new IllegalStateException("Unknown monitor schema");
+        if (oldVersion < 2) addConditions(db);
+    }
+
+    private void addConditions(SQLiteDatabase db) {
+        // Previous recordings were everyday use. Leave unmeasured context unknown.
+        db.execSQL("ALTER TABLE intervals ADD COLUMN surface INTEGER NOT NULL DEFAULT 0");
+        for (String field : new String[]{"dim_start", "dim_end", "brightness_end", "brightness_max",
+                "auto_brightness", "auto_end", "night_mode", "low_light_guard", "indicator_enabled",
+                "app_version_code", "all_apps", "hold_games", "skip_camera", "test_render_hz", "test_mode_hz"}) {
+            db.execSQL("ALTER TABLE intervals ADD COLUMN " + field + " INTEGER");
+        }
     }
 
     private SQLiteDatabase open() {
@@ -66,7 +77,7 @@ final class MonitorStore extends SQLiteOpenHelper {
             try {
                 Reason reason = classify(a, b);
                 long duration = b.elapsed - a.elapsed;
-                if (duration <= 0 || reason == Reason.POWER) return;
+                if (duration <= 0 || reason == Reason.POWER || a.surface == WARMUP) return;
                 ContentValues v = new ContentValues();
                 v.put("end_utc_ms", b.wall);
                 v.put("duration_ms", duration);
@@ -82,6 +93,22 @@ final class MonitorStore extends SQLiteOpenHelper {
                 v.put("power_probes", Math.max(0, b.dumps - a.dumps));
                 if (a.temperature != Integer.MIN_VALUE) v.put("battery_tenths_c", a.temperature);
                 if (a.brightness >= 0) v.put("brightness_raw", a.brightness);
+                v.put("surface", a.surface);
+                if (a.dim >= 0) v.put("dim_start", a.dim);
+                if (b.dim >= 0) v.put("dim_end", b.dim);
+                if (b.brightness >= 0) v.put("brightness_end", b.brightness);
+                if (a.brightnessMax > 0) v.put("brightness_max", a.brightnessMax);
+                if (a.autoBrightness >= 0) v.put("auto_brightness", a.autoBrightness);
+                if (b.autoBrightness >= 0) v.put("auto_end", b.autoBrightness);
+                if (a.night >= 0) v.put("night_mode", a.night);
+                v.put("low_light_guard", a.guard);
+                v.put("indicator_enabled", a.indicator);
+                if (a.appVersion > 0) v.put("app_version_code", a.appVersion);
+                v.put("all_apps", a.allApps);
+                v.put("hold_games", a.holdGames);
+                v.put("skip_camera", a.skipCamera);
+                if (a.renderHz > 0) v.put("test_render_hz", a.renderHz);
+                if (a.modeHz > 0) v.put("test_mode_hz", a.modeHz);
                 v.put("thermal_status", a.thermal);
                 v.put("battery_pct", a.level);
                 v.put("saver", a.saver);
@@ -106,7 +133,7 @@ final class MonitorStore extends SQLiteOpenHelper {
         int intervals;
     }
 
-    void read(int days, int peak, boolean interactive, Consumer<Report> done) {
+    void read(int days, int peak, boolean interactive, Filter filter, Consumer<Report> done) {
         IO.execute(() -> {
             try {
                 Report r = new Report();
@@ -116,7 +143,7 @@ final class MonitorStore extends SQLiteOpenHelper {
                         + " sum(battery_tenths_c*duration_ms)*0.1/sum(CASE WHEN battery_tenths_c IS NOT NULL THEN duration_ms END),"
                         + " sum(brightness_raw*duration_ms)*1.0/sum(CASE WHEN brightness_raw IS NOT NULL THEN duration_ms END)"
                         + " FROM intervals WHERE end_utc_ms >= ? AND interactive = ? AND peak_hz IN (-1,0,?)"
-                        + " GROUP BY peak_hz, quality";
+                        + filter.clause() + " GROUP BY peak_hz, quality";
                 String[] args = {Long.toString(System.currentTimeMillis() - days * DAY),
                         interactive ? "1" : "0", Integer.toString(peak)};
                 SQLiteDatabase db = open();
@@ -147,7 +174,7 @@ final class MonitorStore extends SQLiteOpenHelper {
                 if (r.stock.frames + r.dynamic.frames > 0) {
                     try (Cursor c = db.rawQuery("SELECT peak_hz, frame_bins FROM intervals"
                             + " WHERE end_utc_ms >= ? AND interactive = ? AND peak_hz IN (0,?)"
-                            + " AND quality = 'VALID' AND frame_bins IS NOT NULL", args)) {
+                            + " AND quality = 'VALID' AND frame_bins IS NOT NULL" + filter.clause(), args)) {
                         while (c.moveToNext()) {
                             Totals t = c.getInt(0) == STOCK ? r.stock : r.dynamic;
                             t.merge(c.getString(1));

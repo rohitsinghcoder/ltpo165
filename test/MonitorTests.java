@@ -51,6 +51,28 @@ public final class MonitorTests {
         b.wall += HOUR;
         check(classify(a, b) == Reason.GAP, "clock adjustment");
 
+        Reading trial = reading(0, 3_800_000);
+        trial.surface = GRAY;
+        Reading end = reading(TRIAL_MS, 3_796_000);
+        check(classify(trial, end) == Reason.VALID, "complete gray trial");
+        trial.surface = LIGHT;
+        check(classify(trial, end) == Reason.VALID, "complete light trial");
+        check(classify(trial, reading(30_000, trial.charge)) == Reason.INTERRUPTED, "early stop");
+        check(classify(trial, reading(65_000, trial.charge)) == Reason.INTERRUPTED, "stalled test");
+        end.mode = 144;
+        check(classify(trial, end) == Reason.INTERRUPTED, "mode change");
+        end.mode = STOCK;
+        end.interactive = false;
+        check(classify(trial, end) == Reason.INTERRUPTED, "screen off");
+        end.interactive = true;
+        end.brightness = 900;
+        check(classify(trial, end) == Reason.INTERRUPTED, "brightness drift");
+        trial.brightness = 900;
+        trial.autoBrightness = 1;
+        check(classify(trial, end) == Reason.INTERRUPTED, "auto brightness change");
+        trial.surface = EVERYDAY;
+        check(classify(trial, end) == Reason.VALID, "everyday use allows changes");
+
         Totals stock = new Totals(), active = new Totals();
         check(Double.isNaN(stock.drain()), "avoid zero denominator");
         stock.ms = HOUR;

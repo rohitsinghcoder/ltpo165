@@ -27,14 +27,18 @@ The service combines Android display changes with ColorOS VRR and GPU readings. 
 - **Usage access** enables app identification, exclusions, selected-only mode, game holds, camera detection and payment-app detection. If you configure explicit app restrictions and identification fails, boosts pause until the app is known.
 - The floating indicator is off by default and requires both usage access and overlay permission. Keep it off if you use sensitive apps. Payment detection is best effort. Compatibility with any particular bank or UPI app cannot be guaranteed.
 
-## Battery monitor · v2.4
+[Preview the controls in motion](docs/controls.gif) · Tap or drag the peak and delay controls. The highlight lifts and lands, and the large number rolls with the dial. Dragging previews the setting until you lift your finger. The controls use [Android animation](https://developer.android.com/reference/android/animation/ValueAnimator#areAnimatorsEnabled()) and respect disabled animations.
+
+## Battery monitor · v2.5
 
 Open **Battery monitor → Record usage** to opt in. The recorder runs inside LTPO 165 and stays available when the display controller is off. It does not change your refresh settings automatically.
 
 1. With recording on, switch **Dynamic refresh** off for a stock baseline.
 2. Repeat similar activities with **Dynamic refresh** on. Keep your chosen peak and idle delay fixed. For a longer comparison, use stock in weeks 1 and 4 and dynamic in weeks 2 and 3.
 3. Compare whole-phone discharge in mAh/h over 7, 28 or 90 days. Screen-on and screen-off results are separate. The 144/165 Hz filter only selects historical data.
-4. Swipe the **Motion test** scale in each mode while unplugged to compare frame timing in this app on Android 12 or later.
+4. Use **Match conditions** to compare similar brightness settings, manual or auto brightness, system theme and idle delay. Historical filters leave the live controller alone.
+5. Swipe the **Motion test** scale in each mode while unplugged to compare frame timing in this app on Android 12 or later. The recorder also counts boosts, false wakes and failed display requests.
+6. Use **Still display test** to show either dark gray or light gray for 70 seconds. Repeat at the same fixed brightness. The two backgrounds have separate results and stay out of everyday totals. ColorOS render and mode values cannot confirm a physical 1 Hz refresh.
 
 <img src="docs/monitor.png" width="310" alt="Battery monitor with recording off and no history yet">
 

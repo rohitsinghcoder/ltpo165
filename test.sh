@@ -228,3 +228,8 @@ javac --release 11 -d "$OUT/classes" \
   "$PROJ/src/com/ltpo165/app/MonitorStats.java" \
   "$PROJ/test/MonitorTests.java"
 java -cp "$OUT/classes" com.ltpo165.app.MonitorTests
+
+javac --release 11 -d "$OUT/classes" \
+  "$PROJ/src/com/ltpo165/app/SelectionMotion.java" \
+  "$PROJ/test/SelectionTests.java"
+java -cp "$OUT/classes" com.ltpo165.app.SelectionTests

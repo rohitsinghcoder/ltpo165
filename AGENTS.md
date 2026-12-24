@@ -37,7 +37,7 @@ adb -s "${ADB_DEV:-127.0.0.1:35559}" install -r build/LTPO165-*.apk
 
 ---
 
-## 2. Architecture Map (v2.4.0)
+## 2. Architecture Map (v2.5.0)
 
 ### Core Engine (Zero Accessibility, Zero Overlay Required, Zero Choreographer)
 | File | Responsibility |
@@ -56,14 +56,15 @@ adb -s "${ADB_DEV:-127.0.0.1:35559}" install -r build/LTPO165-*.apk
 - `MonitorActivity` owns the two independent switches, display filters, export and history deletion. `MonitorService` is an opt-in foreground service within the same APK. It does not start the engine. Preserve monitoring during stock periods.
 - `MonitorStats` contains interval validation and frame arithmetic. `MonitorStore` handles private SQLite writes, comparisons, retention and CSV on a single worker. Never backfill missed service time or mix stock, 144 and 165 Hz.
 - No alarms, wake locks or screen-off timer. `MotionActivity` observes only its own window while visible and recording. Keep the engine work limited to existing transitions.
-- `bash test.sh` runs engine and monitor assertions. For a smoke test, check recording with the master off, manual mode switches, plug/unplug, lock/unlock, process restart, CSV export and clear. See [evaluation.md](docs/evaluation.md).
+- `SurfaceTestActivity` shows known still backgrounds while visible. Keep the warm-up and trials out of everyday totals. Database schema 2 preserves v1 rows with unknown context. Match both SQL queries when changing the filters.
+- `bash test.sh` runs engine, monitor and selection animation assertions. For a smoke test, check recording with the master off, manual mode switches, plug/unplug, lock/unlock, process restart, CSV export and clear. See [evaluation.md](docs/evaluation.md).
 
 ### UI Layer (Codex `ui/refresh` Native Redesign — Dark, Light & System Themes)
 | File | Responsibility |
 |---|---|
 | `src/com/ltpo165/app/Ui.java` | Base Activity: edge-to-edge `WindowInsets`, custom animated `Toggle`, `Choices` segmented control, ripple cards, theme recreation. |
 | `src/com/ltpo165/app/Appearance.java` | Dark / Light / System color tokens shared by Activities and the optional floating pill. |
-| `src/com/ltpo165/app/Ribbon.java` | Static folded dial artwork for hero card (rebuilt only on resize, never on a timer). |
+| `src/com/ltpo165/app/Ribbon.java` | Folded dial artwork. Geometry is built on resize and transformed during peak selection by `SelectionMotion`. |
 | `src/com/ltpo165/app/Controller.java` | Clean UI ↔ `LtpoEngineService` facade using multi-listener `addListener`/`removeListener`. |
 | `src/com/ltpo165/app/MainActivity.java` | Hero dashboard, Peak rate, Idle delay, App rules link, optional Floating indicator (requires Overlay + Usage Access), Low light guard, Motion test link. |
 | `src/com/ltpo165/app/AppsActivity.java` | Scope selector (`All apps` / `Selected only`), app list count, Hold peak in games, Skip camera. |

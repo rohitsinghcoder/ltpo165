@@ -2,23 +2,53 @@ package com.ltpo165.app;
 
 /** Pure interval arithmetic. Only boundaries in the same live recording can form a pair. */
 final class MonitorStats {
+    static final int EVERYDAY = 0, GRAY = 1, LIGHT = 2, WARMUP = -1;
+    static final long TRIAL_MS = 60_000L;
     static final int UNKNOWN = -1, STOCK = 0;
     static final long HOUR = 3_600_000L;
     static final long DAY = HOUR * 24;
     static final long CHECKPOINT = 5 * 60_000L;
 
     static final class Reading {
-        long wall, elapsed, cpu, dumps;
+        long wall, elapsed, cpu, dumps, appVersion;
         int mode, charge, level, brightness, temperature, thermal, idleMs;
-        boolean interactive, unplugged, saver, precision;
+        boolean interactive, unplugged, saver, precision, guard, indicator;
+        int surface, autoBrightness = -1, night = -1, dim = -1, brightnessMax;
+        boolean allApps, holdGames, skipCamera;
+        int renderHz, modeHz;
     }
 
-    enum Reason { VALID, POWER, UNKNOWN_MODE, GAP, COUNTER }
+    /** Filters describe past intervals. Stock has no configured delay. */
+    static final class Filter {
+        final int surface, dim, night, delay, auto;
+        Filter(int surface, int dim, int night, int delay, int auto) {
+            this.auto = auto;
+            this.surface = surface;
+            this.dim = dim;
+            this.night = night;
+            this.delay = delay;
+        }
+
+        String clause() {
+            String where = " AND surface=" + surface;
+            if (dim >= 0) where += " AND dim_start=" + dim + " AND dim_end=" + dim;
+            if (auto >= 0) where += " AND auto_brightness=" + auto + " AND auto_end=" + auto;
+            if (night >= 0) where += " AND night_mode=" + night;
+            if (delay > 0) where += " AND (peak_hz=0 OR idle_ms=" + delay + ")";
+            return where;
+        }
+    }
+
+    enum Reason { VALID, POWER, UNKNOWN_MODE, GAP, COUNTER, INTERRUPTED }
 
     static Reason classify(Reading a, Reading b) {
         if (!a.unplugged || !b.unplugged) return Reason.POWER;
         if (a.mode == UNKNOWN) return Reason.UNKNOWN_MODE;
         long duration = b.elapsed - a.elapsed;
+        if (a.surface > 0 && (duration < TRIAL_MS - 500L || duration > TRIAL_MS + 2_000L
+                || !a.interactive || !b.interactive || a.mode != b.mode || a.idleMs != b.idleMs
+                || a.autoBrightness != b.autoBrightness || a.night != b.night || a.saver != b.saver
+                || a.brightness != b.brightness)) return Reason.INTERRUPTED;
         if (duration <= 0 || duration > (a.interactive ? 2 * CHECKPOINT : 2 * DAY)
                 || Math.abs(b.wall - a.wall - duration) > 60_000L) return Reason.GAP;
         // Some gauges update in steps. Keep flat intervals in the denominator.

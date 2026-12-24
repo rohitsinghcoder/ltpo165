@@ -595,7 +595,7 @@ public class LtpoEngineService extends Service {
     @Override
     protected void dump(FileDescriptor fd, PrintWriter pw, String[] args) {
         Config c = cfg;
-        pw.println("LTPO 165 Engine v2.4.0");
+        pw.println("LTPO 165 Engine v2.5.0");
         pw.println("  state=" + currentState + " holding=" + isHolding + " pendingRelease=" + pendingRelease
                 + " heldRateId=" + heldRateId + " voteMode=" + vote.describe()
                 + " displayListener=" + displayListenerRegistered + " pushEvents=" + displayRefreshEvents);

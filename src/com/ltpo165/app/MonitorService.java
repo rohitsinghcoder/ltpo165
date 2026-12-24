@@ -10,6 +10,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
+import android.content.res.Configuration;
 import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Handler;
@@ -39,6 +40,43 @@ public final class MonitorService extends Service {
     private final Runnable checkpoint = () -> sample(null);
     private Reading last;
     private boolean registered;
+    private int brightnessMax = 4095;
+    private long appVersion;
+    private int surface = EVERYDAY;
+
+    /** Start a controlled surface interval only while recording a known, unplugged mode. */
+    static Reading beginSurface(int kind) {
+        MonitorService s = live;
+        if (s == null) return null;
+        if (kind != WARMUP && s.surface != WARMUP) return null;
+        s.surface = kind;
+        s.sample(null);
+        if (s.last == null || !s.last.unplugged || !s.last.interactive || s.last.charge <= 0
+                || s.last.mode == UNKNOWN) {
+            s.surface = EVERYDAY;
+            s.last = null;
+            s.sample(null);
+            return null;
+        }
+        return s.last;
+    }
+
+    static boolean endSurface(Reading session, boolean complete, int renderHz, int modeHz) {
+        MonitorService s = live;
+        if (s == null || s.surface == EVERYDAY) return false;
+        boolean ok = complete && s.last == session && session != null && session.surface > 0;
+        if (s.last != null) {
+            if (!ok) s.last.surface = WARMUP;
+            else {
+                s.last.renderHz = renderHz;
+                s.last.modeHz = modeHz;
+            }
+        }
+        s.surface = EVERYDAY;
+        s.sample(null);
+        return ok && s.last != null && classify(session, s.last) == Reason.VALID;
+    }
+
     private final BroadcastReceiver receiver = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
             if (live == MonitorService.this) sample(intent.getAction());
@@ -47,6 +85,7 @@ public final class MonitorService extends Service {
 
     static boolean wanted(Context c) { return Prefs.sp(c).getBoolean(OPT_IN, false); }
     static boolean recording() { return live != null; }
+    static boolean pluggedIn() { return live != null && live.last != null && !live.last.unplugged; }
     static void listen(Runnable ui) { listener = ui; }
     private static void notifyUi() { if (listener != null) listener.run(); }
 
@@ -169,6 +208,11 @@ public final class MonitorService extends Service {
             if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, f, RECEIVER_NOT_EXPORTED);
             else registerReceiver(receiver, f);
             registered = true;
+            try {
+                appVersion = getPackageManager().getPackageInfo(getPackageName(), 0).getLongVersionCode();
+                int id = getResources().getIdentifier("config_screenBrightnessSettingMaximum", "integer", "android");
+                if (id != 0 && getResources().getInteger(id) > 0) brightnessMax = getResources().getInteger(id);
+            } catch (android.content.pm.PackageManager.NameNotFoundException | RuntimeException ignored) {}
             live = this;
             LtpoEngineService engine = LtpoEngineService.getInstance();
             if (engine != null && engine.isHolding()) stats.hold(SystemClock.elapsedRealtime());
@@ -200,6 +244,25 @@ public final class MonitorService extends Service {
         catch (RuntimeException e) { r.thermal = -1; }
         try { r.brightness = Settings.System.getInt(getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, -1); }
         catch (RuntimeException e) { r.brightness = -1; }
+        if (r.brightness > brightnessMax) brightnessMax = r.brightness <= 4095 ? 4095 :
+                r.brightness <= 8191 ? 8191 : r.brightness;
+        r.brightnessMax = brightnessMax;
+        if (r.brightness >= 0) r.dim = r.brightness < Math.round(brightnessMax *
+                (Prefs.getLowBrightThreshold(this) / 255f)) ? 1 : 0;
+        try {
+            r.autoBrightness = Settings.System.getInt(getContentResolver(),
+                    Settings.System.SCREEN_BRIGHTNESS_MODE, -1);
+        } catch (RuntimeException ignored) {}
+        int night = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        if (night == Configuration.UI_MODE_NIGHT_YES) r.night = 1;
+        if (night == Configuration.UI_MODE_NIGHT_NO) r.night = 0;
+        r.appVersion = appVersion;
+        r.allApps = Prefs.isAllApps(this);
+        r.holdGames = Prefs.isNeverParkGames(this);
+        r.skipCamera = Prefs.isSkipCamera(this);
+        r.guard = Prefs.isLowBrightGuard(this);
+        r.indicator = Prefs.isShowPill(this);
+        r.surface = surface;
         r.mode = mode(this);
         r.idleMs = r.mode > 0 ? (int) Prefs.getIdleTimeoutMs(this) : 0;
         r.precision = r.mode > 0 && PowerActivityProbe.isWorking(this);
@@ -217,7 +280,10 @@ public final class MonitorService extends Service {
             Reading next = read(action);
             Totals t = stats.close(next.elapsed);
             if (last != null && !Intent.ACTION_POWER_DISCONNECTED.equals(action)) {
-                MonitorStore.get(this).write(last, next, t);
+                // Only a deliberate endSurface can close a test. Any other boundary
+                // invalidates the trial, even if it arrives close to the deadline.
+                if (last.surface == EVERYDAY || (last.surface > 0 && surface == EVERYDAY))
+                    MonitorStore.get(this).write(last, next, t);
             }
             last = next;
             if (next.interactive && next.unplugged) main.postDelayed(checkpoint, CHECKPOINT);
@@ -241,6 +307,14 @@ public final class MonitorService extends Service {
         }
         stopForeground(STOP_FOREGROUND_REMOVE);
         notifyUi();
+    }
+
+    @Override public void onConfigurationChanged(Configuration config) {
+        super.onConfigurationChanged(config);
+        if (live == this && last != null && last.interactive) {
+            int night = config.uiMode & Configuration.UI_MODE_NIGHT_MASK;
+            if ((night == Configuration.UI_MODE_NIGHT_YES ? 1 : 0) != last.night) sample(null);
+        }
     }
 
     @Override public void onDestroy() {

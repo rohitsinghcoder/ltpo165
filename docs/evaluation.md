@@ -1,6 +1,6 @@
 # Battery monitor and evaluation guide
 
-Version 2.4 includes a recorder in the LTPO 165 APK. It defaults to off. Recording runs independently of the display controller. Switching refresh modes is manual. The app does not upload history.
+Version 2.5 includes a recorder in the LTPO 165 APK. It defaults to off. Recording runs independently of the display controller. Switching refresh modes is manual. The app does not upload history.
 
 ## How the recorder works
 
@@ -10,6 +10,28 @@ Version 2.4 includes a recorder in the LTPO 165 APK. It defaults to off. Recordi
 - **Performance.** CPU seconds per hour include the whole LTPO process. Boost time is the requested hold duration. False wakes count speculative boosts rejected by Precision mode. Vote errors count failed requests or releases. Brightness is an interval-start settings value averaged by duration and can differ from actual brightness, especially in auto mode. Temperature is the duration-weighted battery reading at interval starts.
 - **Motion test.** With recording on, swipe the scale while unplugged. [Android FrameMetrics](https://developer.android.com/reference/android/view/FrameMetrics) compares total duration with each frame’s deadline on API 31+. Only Motion test frames reported during or within 125 ms of a scroll count, excluding first draws. The 95th percentile uses merged 0.5 ms buckets and caps at over 127.5 ms. [Lost reports](https://developer.android.com/reference/android/view/Window.OnFrameMetricsAvailableListener) measure missing timing callbacks. Use short system traces for other apps.
 - **Data.** SQLite stores interval aggregates, without package names, screen contents or network traffic. Rows older than 90 days expire on database access. CSV covers all retained intervals. `end_utc_ms` is Unix time, `duration_ms` uses elapsed realtime, `peak_hz` is 0 for stock or −1 for unknown, and `interactive` is 1 for screen on. Filter `quality` to VALID. `frame_bins` contains space-separated bucket=count pairs, where 256 is the overflow bucket. Exported files can reveal sleep and usage patterns. Choose the destination accordingly.
+
+## Match conditions before comparing
+
+Under **Battery monitor → Match conditions**, choose **Everyday** for normal use. Compare similar hours in both modes. A delay filter keeps stock intervals because the stock controller has no LTPO 165 idle delay. A selected brightness range or brightness control has to match at both endpoints. Changes between checkpoints can go unseen. A system theme is only a hint about on-screen content. Apps can choose their own [colors and themes](https://developer.android.com/design/ui/mobile/guides/styles/themes). No screenshots are taken.
+
+For a short experiment, unplug, turn off the floating indicator and use a comfortable manual brightness. Open **Still display test**. Alternate dark gray and light at the same setting, several times in each mode. Tap anywhere to cancel. The test keeps the display awake for a 10-second settling period and a 60-second measurement. It makes one optional ColorOS rate query near the end. Loss of focus, a power transition or a change in brightness setting between endpoints invalidates a run. Return to **Everyday** when done.
+
+A one-minute battery counter delta can be zero or jump by a whole gauge step. A lighter background can itself cost more OLED power. Compare **stock versus dynamic on the same background** first. A difference between backgrounds alone cannot tell you whether the panel reached 1 Hz. Use independent panel diagnostics for that question.
+
+### CSV fields added in v2.5
+
+| Fields | Meaning |
+|---|---|
+| `surface` | 0 for everyday use, 1 for the dark gray test (#242424), 2 for the light test (#EDEDED). The settling period is discarded. |
+| `brightness_raw`, `brightness_end`, `brightness_max` | Android settings units at the start and end and the estimated setting ceiling. These do not measure nits. |
+| `dim_start`, `dim_end` | 1 when below the low light guard cutoff, by default 50/255 of the estimated ceiling, even if the guard is disabled. |
+| `auto_brightness`, `auto_end`, `night_mode` | [Automatic brightness](https://developer.android.com/reference/android/provider/Settings.System#SCREEN_BRIGHTNESS_MODE) at each endpoint and system dark mode at the start. 1 means enabled. |
+| `low_light_guard`, `indicator_enabled`, `all_apps`, `hold_games`, `skip_camera` | Selected options at the start. No app identities or exclusion lists are recorded. |
+| `app_version_code` | Installed version code, 8 for v2.5.0. Separate versions when comparing controller changes. |
+| `test_render_hz`, `test_mode_hz` | Rounded ColorOS render and mode rates from a still test, when available. |
+
+Old v2.4 rows count as everyday use. Missing context stays blank. Specific filters exclude unknown values. The CSV includes excluded intervals with quality codes, so use only `VALID` rows for drain. Review errors in excluded intervals separately. Frame timing only covers Motion test. Background recording cannot identify arbitrary glitches in other apps.
 
 ## What the hardware supports
 
