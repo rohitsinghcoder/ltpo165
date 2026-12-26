@@ -16,6 +16,7 @@ import static com.ltpo165.app.MonitorStats.*;
 /** A known solid background in this window only. Never captures another app's pixels. */
 public final class SurfaceTestActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
+    private final TrialSave save = new TrialSave(this::finishTrial);
     private int kind, renderHz, modeHz;
     private Reading session;
     private boolean started, ended;
@@ -44,7 +45,7 @@ public final class SurfaceTestActivity extends Activity {
 
     @Override public void onWindowFocusChanged(boolean focus) {
         super.onWindowFocusChanged(focus);
-        if (isFinishing() || ended) return;
+        if (isFinishing()) return;
         if (!focus && started) {
             end(false);
         } else if (focus && !started) {
@@ -63,6 +64,7 @@ public final class SurfaceTestActivity extends Activity {
             OplusVrrBridge.Snapshot snapshot = new OplusVrrBridge.Snapshot();
             if (OplusVrrBridge.readSnapshot(snapshot)) {
                 main.post(() -> {
+                    if (ended) return;
                     renderHz = Math.round(snapshot.renderHz);
                     modeHz = Math.round(snapshot.modeHz);
                 });
@@ -72,10 +74,24 @@ public final class SurfaceTestActivity extends Activity {
     }
 
     private void end(boolean complete) {
-        if (ended) return;
+        if (ended) {
+            // The measurement has closed. Leaving while SQLite is busy only dismisses the result.
+            if (!complete) {
+                save.detach();
+                if (!isFinishing()) finish();
+            }
+            return;
+        }
         ended = true;
         main.removeCallbacksAndMessages(null);
-        if (MonitorService.endSurface(session, complete, renderHz, modeHz)) {
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        MonitorService.endSurface(session, renderHz, modeHz, complete ? save : null);
+        if (!complete) save.complete(false);
+    }
+
+    private void finishTrial(boolean saved) {
+        if (isFinishing() || isDestroyed()) return;
+        if (saved) {
             setResult(RESULT_OK, new Intent().putExtra("surface", kind)
                     .putExtra("render", renderHz).putExtra("mode", modeHz)
                     .putExtra("brightness", session.brightness).putExtra("peak", session.mode));
@@ -86,7 +102,14 @@ public final class SurfaceTestActivity extends Activity {
     }
 
     @Override protected void onPause() {
-        if (started && !ended) end(false);
+        if (started) end(false);
         super.onPause();
+    }
+
+    @Override protected void onDestroy() {
+        save.detach();
+        if (started && !ended) end(false);
+        main.removeCallbacksAndMessages(null);
+        super.onDestroy();
     }
 }

@@ -34,6 +34,8 @@ final class MonitorStore extends SQLiteOpenHelper {
     }
 
     private final Context app;
+    private int historyGeneration;
+
     private MonitorStore(Context app) {
         super(app, "monitor.db", null, 2);
         this.app = app;
@@ -72,12 +74,12 @@ final class MonitorStore extends SQLiteOpenHelper {
         return db;
     }
 
-    void write(Reading a, Reading b, Totals t) {
-        IO.execute(() -> {
-            try {
+    void write(Reading a, Reading b, Totals t, TrialSave trial) {
+        int generation = historyGeneration;
+        IO.execute(() -> TrialSave.persist(() -> {
                 Reason reason = classify(a, b);
                 long duration = b.elapsed - a.elapsed;
-                if (duration <= 0 || reason == Reason.POWER || a.surface == WARMUP) return;
+                if (duration <= 0 || reason == Reason.POWER || a.surface == WARMUP) return false;
                 ContentValues v = new ContentValues();
                 v.put("end_utc_ms", b.wall);
                 v.put("duration_ms", duration);
@@ -119,12 +121,13 @@ final class MonitorStore extends SQLiteOpenHelper {
                 v.put("frame_ns", t.frameNanos);
                 v.put("lost_reports", t.lost);
                 if (t.frames > 0) v.put("frame_bins", t.histogram());
-                open().insertOrThrow("intervals", null, v);
-            } catch (RuntimeException e) {
+                long row = open().insertOrThrow("intervals", null, v);
+                if (row == -1) throw new IllegalStateException("No monitor interval inserted");
+                return reason == Reason.VALID;
+            }, trial, MAIN::post, () -> generation == historyGeneration, e -> {
                 Log.w("LTPO165", "Monitor write failed", e);
-                MAIN.post(MonitorService::storageFailure);
-            }
-        });
+                MonitorService.storageFailure();
+            }));
     }
 
     static final class Report {
@@ -190,6 +193,8 @@ final class MonitorStore extends SQLiteOpenHelper {
     }
 
     void clear(Consumer<Boolean> done) {
+        // The delete follows all queued writes. Invalidate their pending UI results now.
+        historyGeneration++;
         IO.execute(() -> {
             try {
                 getWritableDatabase().delete("intervals", null, null);

@@ -28,7 +28,7 @@ A one-minute battery counter delta can be zero or jump by a whole gauge step. A 
 | `dim_start`, `dim_end` | 1 when below the low light guard cutoff, by default 50/255 of the estimated ceiling, even if the guard is disabled. |
 | `auto_brightness`, `auto_end`, `night_mode` | [Automatic brightness](https://developer.android.com/reference/android/provider/Settings.System#SCREEN_BRIGHTNESS_MODE) at each endpoint and system dark mode at the start. 1 means enabled. |
 | `low_light_guard`, `indicator_enabled`, `all_apps`, `hold_games`, `skip_camera` | Selected options at the start. No app identities or exclusion lists are recorded. |
-| `app_version_code` | Installed version code, 8 for v2.5.0. Separate versions when comparing controller changes. |
+| `app_version_code` | Installed version code, 8 for v2.5.0 and 9 for v2.5.1. Separate versions when comparing controller changes. |
 | `test_render_hz`, `test_mode_hz` | Rounded ColorOS render and mode rates from a still test, when available. |
 
 Old v2.4 rows count as everyday use. Missing context stays blank. Specific filters exclude unknown values. The CSV includes excluded intervals with quality codes, so use only `VALID` rows for drain. Review errors in excluded intervals separately. Frame timing only covers Motion test. Background recording cannot identify arbitrary glitches in other apps.

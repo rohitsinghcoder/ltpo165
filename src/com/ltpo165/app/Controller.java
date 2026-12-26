@@ -42,7 +42,8 @@ final class Controller {
     }
 
     static void ensureRunning(Context c) {
-        if (Prefs.isEnabled(c) && LtpoEngineService.getInstance() == null) {
+        if ((Prefs.isEnabled(c) || LtpoEngineService.isReleasePending())
+                && LtpoEngineService.getInstance() == null) {
             startFromUi(c);
         }
     }
@@ -68,8 +69,8 @@ final class Controller {
 
     static String state(Context c) {
         LtpoEngineService service = LtpoEngineService.getInstance();
-        if (service != null && service.isReleasePending()) return "Release pending";
-        if (!Prefs.isEnabled(c)) return "Off · System";
+        if (LtpoEngineService.isReleasePending()) return "Release unconfirmed";
+        if (!Prefs.isEnabled(c)) return service == null ? "Off · System" : "Stopping…";
         if (service == null) return "Waiting for service";
         switch (service.getCurrentState()) {
             case BOOSTED: return "Boost active";

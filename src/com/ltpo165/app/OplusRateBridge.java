@@ -20,7 +20,7 @@ import java.lang.reflect.Method;
  *
  * Automatic fallback path:
  *   `requestRefreshRateWithToken(boolean enable, int rateId, IBinder token)` (tx 13, boolean return)
- *   - Used if `tx 16` is unavailable/denied (`PRIORITY_MEMC = 70`).
+ *   - Used only if `tx 16` is explicitly unsupported or denied (`PRIORITY_MEMC = 70`).
  */
 public final class OplusRateBridge {
     private static final String TAG = "LTPO165";
@@ -32,7 +32,8 @@ public final class OplusRateBridge {
 
     public static final int RESULT_OK = 1;
     public static final int RESULT_REFUSED = 0;
-    public static final int RESULT_IPC_ERROR = -1;
+    public static final int RESULT_IPC_ERROR = -1; // Delivery unknown.
+    public static final int RESULT_NOT_SENT = -2;
 
     private static volatile IBinder cachedService;
     private static volatile Method getServiceMethod;
@@ -97,72 +98,47 @@ public final class OplusRateBridge {
     }
 
     static DisplayVote forToken(IBinder token) {
-        return new DisplayVote((high, enable, rate) -> high
-                ? transactPsModeToken(enable, rate, token)
-                : transactLegacyToken(enable, rate, token));
+        return withRetry((high, enable, rate) -> transact(getService(), token, high, enable, rate));
     }
 
-    /**
-     * void enterPSModeOnRateWithToken(boolean open, int rateId, IBinder token) [tx 16, PRIORITY_RATING_MODE=140].
-     * Returns RESULT_OK on clean delivery, RESULT_REFUSED on SecurityException, or RESULT_IPC_ERROR on transport error.
-     */
-    private static int transactPsModeToken(boolean enable, int rateId, IBinder token) {
-        for (int attempt = 0; attempt < 2; attempt++) {
-            IBinder svc = getService();
-            if (svc == null) return RESULT_IPC_ERROR;
-            Parcel data = Parcel.obtain();
-            Parcel reply = Parcel.obtain();
-            try {
-                data.writeInterfaceToken(IFACE_NAME);
-                data.writeInt(enable ? 1 : 0);
-                data.writeInt(rateId);
-                data.writeStrongBinder(token);
-                boolean ok = svc.transact(psModeTx(), data, reply, 0);
-                if (!ok) return RESULT_REFUSED; // Unknown transaction on this firmware
-                reply.readException();
-                return RESULT_OK;
-            } catch (SecurityException se) {
-                Log.w(TAG, "enterPSModeOnRateWithToken denied", se);
-                return RESULT_REFUSED;
-            } catch (Throwable t) {
-                cachedService = null;
-                if (attempt == 1) {
-                    Log.w(TAG, "transactPsModeToken(enable=" + enable + ", rate=" + rateId + ") failed", t);
-                }
-            } finally {
-                data.recycle();
-                reply.recycle();
-            }
-        }
-        return RESULT_IPC_ERROR;
+    static DisplayVote withRetry(DisplayVote.Transport attempt) {
+        return new DisplayVote((high, enable, rate) -> {
+            int result = attempt.request(high, enable, rate);
+            if (result != RESULT_IPC_ERROR) return result;
+            // A refusal or missing service on retry says nothing about the first call.
+            return attempt.request(high, enable, rate) == RESULT_OK ? RESULT_OK : RESULT_IPC_ERROR;
+        });
     }
 
-    /** boolean requestRefreshRateWithToken(boolean enable, int rateId, IBinder token) [tx 13, PRIORITY_MEMC=70]. */
-    private static int transactLegacyToken(boolean enable, int rateId, IBinder token) {
-        for (int attempt = 0; attempt < 2; attempt++) {
-            IBinder svc = getService();
-            if (svc == null) return RESULT_IPC_ERROR;
-            Parcel data = Parcel.obtain();
-            Parcel reply = Parcel.obtain();
-            try {
-                data.writeInterfaceToken(IFACE_NAME);
-                data.writeInt(enable ? 1 : 0);
-                data.writeInt(rateId);
-                data.writeStrongBinder(token);
-                boolean ok = svc.transact(tokenTx(), data, reply, 0);
-                if (!ok) return RESULT_REFUSED; // Unknown transaction on this firmware
-                reply.readException();
-                return reply.readInt() != 0 ? RESULT_OK : RESULT_REFUSED;
-            } catch (Throwable t) {
-                cachedService = null;
-                if (attempt == 1) {
-                    Log.w(TAG, "transactLegacyToken(enable=" + enable + ", rate=" + rateId + ") failed", t);
-                }
-            } finally {
-                data.recycle();
-                reply.recycle();
-            }
+    // Both routes have the same argument layout. Only tx13 returns a boolean.
+    static int transact(IBinder svc, IBinder token, boolean high, boolean enable, int rateId) {
+        if (svc == null) return RESULT_NOT_SENT;
+        Parcel data = Parcel.obtain();
+        Parcel reply = Parcel.obtain();
+        boolean attempted = false;
+        try {
+            data.writeInterfaceToken(IFACE_NAME);
+            data.writeInt(enable ? 1 : 0);
+            data.writeInt(rateId);
+            data.writeStrongBinder(token);
+            int code = high ? psModeTx() : tokenTx();
+            attempted = true;
+            if (!svc.transact(code, data, reply, 0)) return RESULT_REFUSED;
+            if (reply.dataAvail() < Integer.BYTES) return RESULT_IPC_ERROR;
+            reply.readException();
+            if (high) return RESULT_OK;
+            if (reply.dataAvail() < Integer.BYTES) return RESULT_IPC_ERROR;
+            return reply.readInt() != 0 ? RESULT_OK : RESULT_REFUSED;
+        } catch (SecurityException se) {
+            Log.w(TAG, "Display vote denied", se);
+            return attempted ? RESULT_REFUSED : RESULT_NOT_SENT;
+        } catch (Throwable t) {
+            cachedService = null;
+            Log.w(TAG, "Display vote transaction failed", t);
+            return attempted ? RESULT_IPC_ERROR : RESULT_NOT_SENT;
+        } finally {
+            data.recycle();
+            reply.recycle();
         }
-        return RESULT_IPC_ERROR;
     }
 }

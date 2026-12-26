@@ -20,6 +20,7 @@ package com.ltpo165.app;
 import java.nio.charset.StandardCharsets;
 import java.util.Set;
 import android.app.usage.UsageEvents;
+import static com.ltpo165.app.OplusRateBridge.*;
 
 public final class EngineUnitTests {
     private static int passed = 0;
@@ -166,9 +167,13 @@ public final class EngineUnitTests {
 
         class FakeTransport implements DisplayVote.Transport {
             int highResult = 1, standardResult = 1;
+            final int[] replies;
+            int count;
             String calls = "";
+            FakeTransport(int... replies) { this.replies = replies; }
             public int request(boolean high, boolean enable, int rate) {
                 calls += (high ? "H" : "S") + (enable ? rate : "-");
+                if (replies.length != 0) return replies[count++];
                 return high ? highResult : standardResult;
             }
         }
@@ -208,6 +213,32 @@ public final class EngineUnitTests {
         fake.standardResult = 1;
         check(vote.release() && fake.calls.equals("H7S7S-"), "clean up possible legacy vote");
 
+        int missing = transact(null, null, true, true, 7);
+        check(missing == RESULT_NOT_SENT, "null lookup never reaches Binder");
+        fake = new FakeTransport(missing, RESULT_OK, missing, missing, RESULT_OK);
+        vote = withRetry(fake);
+        check(!vote.hold(7) && vote.release() && fake.calls.equals("H7"),
+                "unsent hold needs neither fallback nor cleanup");
+        check(vote.hold(7) && !vote.hold(4), "unsent rate change fails");
+        check(!vote.release() && vote.release() && fake.calls.equals("H7H7H4H-H-"),
+                "missing service cannot clear a previous hold");
+
+        fake = new FakeTransport(RESULT_IPC_ERROR, RESULT_REFUSED, RESULT_OK);
+        vote = withRetry(fake);
+        check(!vote.hold(7) && fake.calls.equals("H7H7"), "retry denial cannot permit fallback");
+        check(vote.release() && fake.calls.equals("H7H7H-"), "release uncertain high vote");
+
+        fake = new FakeTransport(RESULT_REFUSED, missing, RESULT_IPC_ERROR, missing, RESULT_OK);
+        vote = withRetry(fake);
+        check(!vote.hold(7) && vote.release() && fake.calls.equals("H7S7"), "unsent legacy hold");
+        check(!vote.hold(4) && vote.release() && fake.calls.equals("H7S7S4S4S-"),
+                "missing retry cannot clear an uncertain legacy hold");
+
+        fake = new FakeTransport(RESULT_IPC_ERROR, RESULT_OK, RESULT_IPC_ERROR, RESULT_REFUSED, RESULT_OK);
+        vote = withRetry(fake);
+        check(vote.hold(7) && !vote.release() && vote.release() && fake.calls.equals("H7H7H-H-H-"),
+                "only a confirmed retry resolves uncertainty");
+
         System.out.println("ALL " + passed + " ENGINE UNIT TESTS PASSED!");
     }
 }
@@ -215,19 +246,28 @@ JAVA
 
 javac --release 11 -cp "$ANDROID_JAR" -d "$OUT/classes" \
   "$PROJ/src/com/ltpo165/app/DisplayVote.java" \
+  "$PROJ/src/com/ltpo165/app/DisplayOwner.java" \
+  "$PROJ/test/DisplayOwnerTests.java" \
   "$PROJ/src/com/ltpo165/app/OplusRateBridge.java" \
   "$PROJ/src/com/ltpo165/app/OplusVrrBridge.java" \
   "$PROJ/src/com/ltpo165/app/PowerActivityProbe.java" \
   "$PROJ/src/com/ltpo165/app/Prefs.java" \
   "$PROJ/src/com/ltpo165/app/PaymentTracker.java" \
+  "$PROJ/src/com/ltpo165/app/ForegroundTracker.java" \
+  "$PROJ/test/ForegroundTests.java" \
   "$OUT/src/com/ltpo165/app/EngineUnitTests.java"
 
 java -cp "$OUT/classes:$ANDROID_JAR" com.ltpo165.app.EngineUnitTests
+java -cp "$OUT/classes:$ANDROID_JAR" com.ltpo165.app.DisplayOwnerTests
+java -cp "$OUT/classes:$ANDROID_JAR" com.ltpo165.app.ForegroundTests
 
 javac --release 11 -d "$OUT/classes" \
   "$PROJ/src/com/ltpo165/app/MonitorStats.java" \
+  "$PROJ/src/com/ltpo165/app/TrialSave.java" \
+  "$PROJ/test/TrialSaveTests.java" \
   "$PROJ/test/MonitorTests.java"
 java -cp "$OUT/classes" com.ltpo165.app.MonitorTests
+java -cp "$OUT/classes" com.ltpo165.app.TrialSaveTests
 
 javac --release 11 -d "$OUT/classes" \
   "$PROJ/src/com/ltpo165/app/SelectionMotion.java" \

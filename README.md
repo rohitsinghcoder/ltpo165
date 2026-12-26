@@ -24,6 +24,7 @@ The service combines Android display changes with ColorOS VRR and GPU readings. 
 
 - Choose **144 Hz or 165 Hz** and an idle delay from **1 to 5 seconds**. Motion can extend the delay. Use Motion test to try it.
 - Use the main switch or Quick Settings tile to return to stock control. Choose Dark, Light or System in Settings.
+- If you see **Release unconfirmed**, ColorOS has not confirmed that the last display request was released. Tap the Quick Settings tile to retry without changing your master setting. The controller waits for confirmation before requesting another boost.
 - **Usage access** enables app identification, exclusions, selected-only mode, game holds, camera detection and payment-app detection. If you configure explicit app restrictions and identification fails, boosts pause until the app is known.
 - The floating indicator is off by default and requires both usage access and overlay permission. Keep it off if you use sensitive apps. Payment detection is best effort. Compatibility with any particular bank or UPI app cannot be guaranteed.
 
@@ -43,6 +44,8 @@ Open **Battery monitor → Record usage** to opt in. The recorder runs inside LT
 <img src="docs/monitor.png" width="310" alt="Battery monitor with recording off and no history yet">
 
 Charging, unsupported counters and uncertain intervals do not contribute to the drain comparison. Opening the monitor closes the current interval. Stop recording from the monitor or its notification. Data stays in a private local database with a rolling 90-day history. CSV export uses the Android file picker. Clearing history stops recording and leaves any exports intact.
+
+Version 2.5.1 corrects the **Dim** and **Higher** filters for existing readings as well as new ones. Recheck comparisons made with those filters in 2.5.0. A still display test reports success only after its reading has been saved.
 
 See [measurement details and limitations](docs/evaluation.md) before interpreting a difference as battery savings.
 

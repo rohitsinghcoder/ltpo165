@@ -15,6 +15,8 @@ final class DisplayVote {
         this.transport = transport;
     }
 
+    boolean hasRoute() { return active != Route.NONE; }
+
     String describe() {
         if (active == Route.HIGH) return "tx16(prio140)";
         if (active == Route.STANDARD) return "tx13(prio70)";
@@ -28,6 +30,7 @@ final class DisplayVote {
         }
         if (!highDisabled) {
             int result = transport.request(true, true, rate);
+            if (result == OplusRateBridge.RESULT_NOT_SENT) return false;
             if (result == OplusRateBridge.RESULT_OK) {
                 active = Route.HIGH;
                 return true;
@@ -40,7 +43,9 @@ final class DisplayVote {
             highDisabled = true;
         }
         int result = transport.request(false, true, rate);
-        if (result != OplusRateBridge.RESULT_REFUSED) active = Route.STANDARD;
+        if (result != OplusRateBridge.RESULT_REFUSED && result != OplusRateBridge.RESULT_NOT_SENT) {
+            active = Route.STANDARD;
+        }
         return result == OplusRateBridge.RESULT_OK;
     }
 

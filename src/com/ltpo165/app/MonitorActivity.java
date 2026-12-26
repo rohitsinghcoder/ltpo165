@@ -204,8 +204,9 @@ public final class MonitorActivity extends Ui {
     private void load() {
         int request = ++generation;
         summarize();
-        Filter filter = new Filter(interactive ? surface : EVERYDAY, interactive ? brightness - 1 : -1,
-                night - 1, DELAYS[delay], interactive ? auto - 1 : -1);
+        Filter filter = new Filter(interactive ? surface : EVERYDAY,
+                interactive ? Filter.dimForChoice(brightness) : -1, night - 1, DELAYS[delay],
+                interactive ? auto - 1 : -1);
         MonitorStore.get(this).read(WINDOWS[window], peak, interactive, filter, report -> {
             if (resumed && generation == request) render(report);
         });

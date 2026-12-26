@@ -17,7 +17,10 @@ public class LtpoTileService extends TileService {
         super.onClick();
         boolean enabled = Prefs.isEnabled(this);
         LtpoEngineService svc = LtpoEngineService.getInstance();
-        if (svc != null) {
+        if (LtpoEngineService.isReleasePending()) {
+            if (svc == null) LtpoEngineService.start(this);
+            else svc.onConfigChanged();
+        } else if (svc != null) {
             boolean next = !enabled;
             Prefs.setEnabled(this, next);
             svc.onConfigChanged();
@@ -43,7 +46,10 @@ public class LtpoTileService extends TileService {
         int peakHz = Prefs.rateIdToHz(Prefs.getPeakRateId(this));
 
         tile.setLabel("LTPO " + peakHz);
-        if (enabled && running) {
+        if (LtpoEngineService.isReleasePending()) {
+            tile.setState(Tile.STATE_INACTIVE);
+            tile.setSubtitle("Release unconfirmed · Tap to retry");
+        } else if (enabled && running) {
             tile.setState(Tile.STATE_ACTIVE);
             if (Build.VERSION.SDK_INT >= 29) {
                 tile.setSubtitle(peakHz + " Hz peak");
@@ -56,7 +62,7 @@ public class LtpoTileService extends TileService {
         } else {
             tile.setState(Tile.STATE_INACTIVE);
             if (Build.VERSION.SDK_INT >= 29) {
-                tile.setSubtitle("System refresh");
+                tile.setSubtitle(running ? "Stopping…" : "System refresh");
             }
         }
         tile.updateTile();

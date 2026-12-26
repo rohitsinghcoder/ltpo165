@@ -32,7 +32,6 @@ public final class MonitorService extends Service {
     private static final String CHANNEL = "ltpo_monitor";
     private static final int ID = 166;
     private static volatile MonitorService live;
-    private static boolean uncertainRelease;
     private static Runnable listener;
 
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -61,20 +60,20 @@ public final class MonitorService extends Service {
         return s.last;
     }
 
-    static boolean endSurface(Reading session, boolean complete, int renderHz, int modeHz) {
+    static void endSurface(Reading session, int renderHz, int modeHz, TrialSave trial) {
         MonitorService s = live;
-        if (s == null || s.surface == EVERYDAY) return false;
-        boolean ok = complete && s.last == session && session != null && session.surface > 0;
-        if (s.last != null) {
-            if (!ok) s.last.surface = WARMUP;
-            else {
-                s.last.renderHz = renderHz;
-                s.last.modeHz = modeHz;
-            }
+        if (s == null || session == null || s.surface == EVERYDAY) {
+            if (trial != null) trial.complete(false);
+            return;
+        }
+        boolean ok = trial != null && s.last == session && session.surface > 0;
+        if (ok) {
+            session.renderHz = renderHz;
+            session.modeHz = modeHz;
         }
         s.surface = EVERYDAY;
-        s.sample(null);
-        return ok && s.last != null && classify(session, s.last) == Reason.VALID;
+        s.sample(null, ok ? trial : null);
+        if (!ok && trial != null) trial.complete(false);
     }
 
     private final BroadcastReceiver receiver = new BroadcastReceiver() {
@@ -140,19 +139,13 @@ public final class MonitorService extends Service {
         if (s != null) s.stats.frame(duration, deadline, dropped);
     }
 
-    static void engineStopped(boolean released) {
-        uncertainRelease = !released;
-        vote(false, false);
-        boundary();
-    }
-
     static void boundary() {
         if (live != null) live.sample(null);
     }
 
     static int mode(Context c) {
         LtpoEngineService engine = LtpoEngineService.getInstance();
-        if (uncertainRelease || (engine != null && engine.isReleasePending())) return UNKNOWN;
+        if (LtpoEngineService.isReleasePending()) return UNKNOWN;
         if (!Prefs.isEnabled(c)) return engine == null ? STOCK : UNKNOWN;
         return engine == null ? UNKNOWN : Prefs.rateIdToHz(Prefs.getPeakRateId(c));
     }
@@ -228,6 +221,7 @@ public final class MonitorService extends Service {
 
     private Reading read(String action) {
         Reading r = new Reading();
+        long epoch = LtpoEngineService.releaseEpoch();
         PowerManager power = getSystemService(PowerManager.class);
         BatteryManager battery = getSystemService(BatteryManager.class);
         Intent info = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
@@ -264,17 +258,26 @@ public final class MonitorService extends Service {
         r.indicator = Prefs.isShowPill(this);
         r.surface = surface;
         r.mode = mode(this);
+        // Master-off closes the preceding dynamic period before the worker releases the vote.
+        // No stock period can start until shutdown is confirmed.
+        r.stopping = !Prefs.isEnabled(this) && LtpoEngineService.getInstance() != null;
         r.idleMs = r.mode > 0 ? (int) Prefs.getIdleTimeoutMs(this) : 0;
         r.precision = r.mode > 0 && PowerActivityProbe.isWorking(this);
         r.dumps = PowerActivityProbe.getTotalDumpCalls();
         r.wall = System.currentTimeMillis();
         r.elapsed = SystemClock.elapsedRealtime();
         r.cpu = Process.getElapsedCpuTime();
+        r.releaseEpoch = LtpoEngineService.releaseEpoch();
+        if (r.releaseEpoch != epoch || (epoch & 1L) != 0) r.mode = UNKNOWN;
         return r;
     }
 
     // Closed intervals never span a process restart, pause, clear, or charging session.
     private void sample(String action) {
+        sample(action, null);
+    }
+
+    private void sample(String action, TrialSave trial) {
         main.removeCallbacks(checkpoint);
         try {
             Reading next = read(action);
@@ -282,14 +285,15 @@ public final class MonitorService extends Service {
             if (last != null && !Intent.ACTION_POWER_DISCONNECTED.equals(action)) {
                 // Only a deliberate endSurface can close a test. Any other boundary
                 // invalidates the trial, even if it arrives close to the deadline.
-                if (last.surface == EVERYDAY || (last.surface > 0 && surface == EVERYDAY))
-                    MonitorStore.get(this).write(last, next, t);
+                if (last.surface == EVERYDAY || trial != null)
+                    MonitorStore.get(this).write(last, next, t, trial);
             }
             last = next;
             if (next.interactive && next.unplugged) main.postDelayed(checkpoint, CHECKPOINT);
         } catch (RuntimeException e) {
             last = null;
             Log.w("LTPO165", "Missing battery boundary", e);
+            if (trial != null) trial.complete(false);
             if (getSystemService(PowerManager.class).isInteractive()) main.postDelayed(checkpoint, CHECKPOINT);
         }
         notifyUi();

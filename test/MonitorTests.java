@@ -27,6 +27,22 @@ public final class MonitorTests {
         b.interactive = false;
         b.mode = 165;
         check(classify(a, b) == Reason.VALID, "end event closes previous mode");
+        Reading changing = reading(CHECKPOINT, 3_980_000);
+        changing.mode = UNKNOWN;
+        a.mode = 165;
+        check(classify(a, changing) == Reason.UNKNOWN_MODE, "unknown end is excluded");
+        changing.stopping = true;
+        check(classify(a, changing) == Reason.VALID, "deliberate switch-off closes prior mode");
+        changing.releaseEpoch = 1;
+        check(classify(a, changing) == Reason.UNKNOWN_MODE, "failed release at shutdown");
+        changing.releaseEpoch = 2;
+        changing.mode = 165;
+        check(classify(a, changing) == Reason.UNKNOWN_MODE, "failure and recovery between samples");
+        a.mode = changing.mode = STOCK;
+        check(classify(a, changing) == Reason.UNKNOWN_MODE, "uncertainty also invalidates stock");
+        a.releaseEpoch = 2;
+        check(classify(a, changing) == Reason.VALID, "record again after recovery");
+        a.releaseEpoch = 0;
         b.unplugged = false;
         check(classify(a, b) == Reason.POWER, "exclude plug boundary");
         a.unplugged = false;
@@ -51,6 +67,15 @@ public final class MonitorTests {
         b.wall += HOUR;
         check(classify(a, b) == Reason.GAP, "clock adjustment");
 
+        Filter any = new Filter(EVERYDAY, Filter.dimForChoice(0), -1, 0, -1);
+        Filter dim = new Filter(EVERYDAY, Filter.dimForChoice(1), -1, 0, -1);
+        Filter higher = new Filter(EVERYDAY, Filter.dimForChoice(2), -1, 0, -1);
+        check(any.clause().equals(" AND surface=0"), "Any includes unknown or changing dim flags");
+        check(dim.clause().equals(" AND surface=0 AND dim_start=1 AND dim_end=1"),
+                "Dim excludes NULL or higher brightness at either endpoint");
+        check(higher.clause().equals(" AND surface=0 AND dim_start=0 AND dim_end=0"),
+                "Higher excludes NULL or dim brightness at either endpoint");
+
         Reading trial = reading(0, 3_800_000);
         trial.surface = GRAY;
         Reading end = reading(TRIAL_MS, 3_796_000);
@@ -65,6 +90,15 @@ public final class MonitorTests {
         end.interactive = false;
         check(classify(trial, end) == Reason.INTERRUPTED, "screen off");
         end.interactive = true;
+        trial.brightness = -1;
+        check(classify(trial, end) == Reason.INTERRUPTED, "missing start brightness");
+        end.brightness = -1;
+        check(classify(trial, end) == Reason.INTERRUPTED, "missing brightness at both ends");
+        trial.surface = EVERYDAY;
+        check(classify(trial, end) == Reason.VALID, "everyday use allows unknown brightness");
+        trial.surface = LIGHT;
+        trial.brightness = 0;
+        check(classify(trial, end) == Reason.INTERRUPTED, "missing end brightness");
         end.brightness = 900;
         check(classify(trial, end) == Reason.INTERRUPTED, "brightness drift");
         trial.brightness = 900;

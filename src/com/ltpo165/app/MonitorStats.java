@@ -10,7 +10,8 @@ final class MonitorStats {
     static final long CHECKPOINT = 5 * 60_000L;
 
     static final class Reading {
-        long wall, elapsed, cpu, dumps, appVersion;
+        long wall, elapsed, cpu, dumps, appVersion, releaseEpoch;
+        boolean stopping;
         int mode, charge, level, brightness, temperature, thermal, idleMs;
         boolean interactive, unplugged, saver, precision, guard, indicator;
         int surface, autoBrightness = -1, night = -1, dim = -1, brightnessMax;
@@ -29,6 +30,15 @@ final class MonitorStats {
             this.delay = delay;
         }
 
+        /** The dialog lists Any, Dim, Higher. The recorder writes 1 below the cutoff. */
+        static int dimForChoice(int choice) {
+            switch (choice) {
+                case 1: return 1;
+                case 2: return 0;
+                default: return -1;
+            }
+        }
+
         String clause() {
             String where = " AND surface=" + surface;
             if (dim >= 0) where += " AND dim_start=" + dim + " AND dim_end=" + dim;
@@ -43,12 +53,14 @@ final class MonitorStats {
 
     static Reason classify(Reading a, Reading b) {
         if (!a.unplugged || !b.unplugged) return Reason.POWER;
-        if (a.mode == UNKNOWN) return Reason.UNKNOWN_MODE;
+        if (a.mode == UNKNOWN || a.releaseEpoch != b.releaseEpoch || (a.releaseEpoch & 1L) != 0
+                || (b.mode == UNKNOWN && !(b.stopping && a.mode > 0))) return Reason.UNKNOWN_MODE;
         long duration = b.elapsed - a.elapsed;
         if (a.surface > 0 && (duration < TRIAL_MS - 500L || duration > TRIAL_MS + 2_000L
                 || !a.interactive || !b.interactive || a.mode != b.mode || a.idleMs != b.idleMs
                 || a.autoBrightness != b.autoBrightness || a.night != b.night || a.saver != b.saver
-                || a.brightness != b.brightness)) return Reason.INTERRUPTED;
+                || a.brightness < 0 || b.brightness < 0 || a.brightness != b.brightness))
+            return Reason.INTERRUPTED;
         if (duration <= 0 || duration > (a.interactive ? 2 * CHECKPOINT : 2 * DAY)
                 || Math.abs(b.wall - a.wall - duration) > 60_000L) return Reason.GAP;
         // Some gauges update in steps. Keep flat intervals in the denominator.
