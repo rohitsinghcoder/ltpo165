@@ -1107,6 +1107,8 @@ public class LtpoEngineService extends Service {
 
         boolean vrrOk = OplusVrrBridge.readSnapshot(vrrSnap);
         float renderHz = vrrOk ? vrrSnap.renderHz : -1f;
+        // A service outage can span a full cooldown. Recovery is not a touch edge.
+        if (!vrrOk) sawTouchIdle = false;
         if (renderHz < TOUCH_WAKE_MIN_HZ || precision) standardGpu.reset(false);
         if (!precision || renderHz < TOUCH_WAKE_MIN_HZ || appChanged) sawLowGpuWhileParked = false;
 

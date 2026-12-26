@@ -36,7 +36,7 @@ final class EngineProbe {
     EngineProbe(){display.attach(session);}
     static class SystemClock {static long now; static long uptimeMillis(){return now;}}
     static class PowerActivityProbe {
-        static boolean isWorking(EngineProbe e){return true;}
+        static boolean isWorking(EngineProbe e){return e.precision;}
         static long readLastUserActivityUptimeMs(EngineProbe e){
             e.reads++;
             SystemClock.now+=e.latency;
@@ -44,7 +44,7 @@ final class EngineProbe {
             return e.sample;
         }
     }
-    boolean heats;
+    boolean heats,precision=true;
     int reads;
     long latency=200, sample=123;
     static class MonitorService {static void vote(boolean a,boolean b){} static void voteError(){}}
@@ -85,23 +85,88 @@ final class EngineProbe {
     java.util.HashSet<String> seenHighHzPkgs=new java.util.HashSet<>();
     static class OplusVrrBridge {
         float renderHz=120;
-        static boolean readSnapshot(OplusVrrBridge v){return true;}
+        boolean available=true;
+        static boolean readSnapshot(OplusVrrBridge v){return v.available;}
     }
     static class OplusOifaceBridge {
         static float gpu;
-        static float readGpuLoad(){return gpu;}
+        static int reads;
+        static float readGpuLoad(){reads++;return gpu;}
     }
     OplusVrrBridge vrrSnap=new OplusVrrBridge();
     long skippedBackoffMs(long t){return 1000;}
-    long parkedVrrDelay(long t){return 40;}
-    long parked120Delay(long t){return 40;}
-    long parked120HeartbeatMs(long t){return 2000;}
     long computeUsageTtlMs(Config c,long t){return 150;}
     void recomputePkgFlags(){pkgIsPayment=paymentOnSecondQuery && queries>=2;}
     long computeBoostSleepMs(long t,boolean p){return 100;}
     // METHODS
     static int passed;
     static void check(boolean ok,String message){if(!ok)throw new AssertionError(message);passed++;}
+    private static void replaySwipe(int rise,int expected,int reads) {
+        EngineProbe e=new EngineProbe();
+        e.precision=false;
+        SystemClock.now=100_000;
+        e.acquireHold(7,State.BOOSTED,"test");
+        e.releaseHold(State.PARKED_LTPO,"idle-timeout");
+        OplusOifaceBridge.reads=0;
+        long delay=40;
+        while(SystemClock.now+delay<=101_000 && !e.isHolding) {
+            if(delay<=0)throw new AssertionError("stopped during replay");
+            SystemClock.now+=delay;
+            OplusOifaceBridge.gpu=SystemClock.now-100_000>=rise ? 0.20f : 0.01f;
+            delay=e.engineTick();
+        }
+        long wake=e.isHolding ? SystemClock.now-100_000 : -1;
+        check(wake==expected,"standard wake at "+wake+" with rise "+rise);
+        check(OplusOifaceBridge.reads==reads && e.reads==0,"standard replay probe budget");
+    }
+
+    private static void replayOutage(boolean precision) {
+        EngineProbe e=new EngineProbe();
+        e.precision=precision;
+        SystemClock.now=200_000;
+        e.sample=e.lastSeenUserActivityMs=190_000;
+        OplusOifaceBridge.gpu=0;
+        e.vrrSnap.renderHz=60;
+        e.engineTick();
+        e.vrrSnap.available=false;
+        SystemClock.now+=40;
+        e.engineTick();
+        SystemClock.now+=60_000;
+        e.vrrSnap.available=true;
+        e.vrrSnap.renderHz=120;
+        e.engineTick();
+        check(e.holds==0,"VRR recovery alone cannot wake, precision="+precision);
+        e.vrrSnap.renderHz=60;
+        SystemClock.now+=40;
+        e.engineTick();
+        e.vrrSnap.renderHz=120;
+        SystemClock.now+=40;
+        int reads=e.reads;
+        check(e.engineTick()==65 && e.holds==1 && e.pendingSpeculativeVerify,
+                "new VRR edge still boosts immediately");
+        check(e.reads==reads,"no extra dump before first frame");
+    }
+
+    private static void inputAfterOutage(boolean precision) {
+        EngineProbe e=new EngineProbe();
+        e.precision=precision;
+        SystemClock.now=300_000;
+        e.sawTouchIdle=true;
+        e.vrrSnap.available=false;
+        OplusOifaceBridge.gpu=0;
+        e.engineTick();
+        SystemClock.now+=60_000;
+        e.vrrSnap.available=true;
+        e.sample=SystemClock.now;
+        e.engineTick();
+        if (!precision) {
+            OplusOifaceBridge.gpu=0.2f;
+            SystemClock.now+=40;
+            e.engineTick();
+        }
+        check(e.holds==1 && (precision ? "input" : "gpu-motion").equals(e.lastTrigger),
+                "independent motion signal survives a VRR outage");
+    }
     public static void main(String[] args){
         EngineProbe e=new EngineProbe();
         e.acquireHold(7,State.BOOSTED,"test");
@@ -244,6 +309,15 @@ final class EngineProbe {
         SystemClock.now+=65;
         e.engineTick();
         check(e.isHolding && e.interactionCount==1,"current touch verifies speculation");
+        replaySwipe(100,200,2);
+        replaySwipe(220,240,3);
+        replaySwipe(300,320,5);
+        replaySwipe(0,-1,22);
+        replaySwipe(1001,-1,22);
+        replayOutage(false);
+        replayOutage(true);
+        inputAfterOutage(false);
+        inputAfterOutage(true);
         java.lang.System.out.println(passed+" service fixture checks passed");
     }
 }

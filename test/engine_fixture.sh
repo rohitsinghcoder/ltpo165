@@ -9,6 +9,7 @@ sed -nE '
     /^    private (boolean|long) (engineTick|recheckAfterProbe)\(/,/^    }$/p
     /^    private (void|boolean) (boostNow|boostNowSpeculative|freshInput)\(/,/^    }$/p
     /^    private static boolean isLauncherOrSearch\(/,/^    }$/p
+    /^    private static long (parkedVrrDelay|parked120Delay|parked120HeartbeatMs)\(/,/^    }$/p
     /public enum State \{/,/^    }/p
     /private final Runnable retryReleaseRunnable =/,/^    };/p
     /private final GuardSchedule.Queue loopQueue =/,/^    };/p
