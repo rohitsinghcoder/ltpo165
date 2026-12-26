@@ -192,7 +192,7 @@ public final class PowerActivityProbe {
             Log.w(TAG, "power.dumpAsync() permission denied; using ColorOS VRR mode");
             return -1L;
         }
-        long value = PARSER.value();
+        long value = PARSER.valueAt(SystemClock.uptimeMillis());
         if (value > 0) {
             if (timedOut) recordError();
             else HEALTH.recordSuccess();

@@ -56,6 +56,12 @@ final class PowerDumpParser {
         return bestExcluding > 0 ? bestExcluding : bestPlain;
     }
 
+    // Both fields use uptime milliseconds. Validate after reading so input during IPC counts.
+    long valueAt(long completedMs) {
+        long timestamp = value();
+        return timestamp <= completedMs ? timestamp : -1L;
+    }
+
     private void finishLine() {
         if (lineLen > 0) {
             linesSeen++;

@@ -81,7 +81,7 @@ final class EngineProbe {
     long last60HzGpuMs, last60HzDumpMs, dump60HzBackoffMs, lastParked120DumpMs, parked120GpuDumpBackoffMs;
     long falseWakeCooldownUntilMs, boostStartMs, boostDeadlineMs, interactionCount;
     String currentPkg="app";
-    boolean lastUsageAllowed=true;
+    boolean lastUsageAllowed=true,launchBurstActive;
     java.util.HashSet<String> seenHighHzPkgs=new java.util.HashSet<>();
     static class OplusVrrBridge {
         float renderHz=120;
@@ -97,9 +97,7 @@ final class EngineProbe {
     long parked120Delay(long t){return 40;}
     long parked120HeartbeatMs(long t){return 2000;}
     long computeUsageTtlMs(Config c,long t){return 150;}
-    void boostNowSpeculative(String s,long at,long duration){boostNow(s,at,duration);}
     void recomputePkgFlags(){pkgIsPayment=paymentOnSecondQuery && queries>=2;}
-    void boostNow(String why,long when,long duration){acquireHold(cfg.peakRateId,State.BOOSTED,why);}
     long computeBoostSleepMs(long t,boolean p){return 100;}
     // METHODS
     static int passed;
@@ -206,6 +204,46 @@ final class EngineProbe {
         e.failRelease=false;
         e.engineHandler.fire();
         check(e.ticks==0,"recovery in power saver cannot rearm");
+        // A failed startup baseline leaves the first readable power timestamp unseen.
+        SystemClock.now=10_000;
+        e=new EngineProbe();
+        e.sample=123;
+        OplusOifaceBridge.gpu=0;
+        e.engineTick();
+        check(e.reads==1 && e.holds==0,"no heartbeat boost for an old touch after recovery");
+        e=new EngineProbe();
+        e.sample=SystemClock.now-2_000+50;
+        e.latency=200;
+        e.engineTick();
+        check(e.holds==0,"touch expires exactly at read completion");
+        e=new EngineProbe();
+        e.sample=SystemClock.now+100;
+        e.engineTick();
+        check(e.isHolding && e.boostDeadlineMs==e.sample+2_150,"real input during IPC keeps its deadline");
+        e=new EngineProbe();
+        e.sample=123;
+        e.vrrSnap.renderHz=60;
+        OplusOifaceBridge.gpu=0.20f;
+        e.engineTick();
+        check(e.reads==1 && e.holds==0,"capped app ignores stale touch");
+        e=new EngineProbe();
+        e.sample=123;
+        e.sawTouchIdle=true;
+        e.falseWakeCooldownUntilMs=SystemClock.now+500;
+        e.engineTick();
+        check(e.reads==1 && e.holds==0,"cooldown requires current input");
+        e=new EngineProbe();
+        e.sample=123;
+        e.boostNowSpeculative("test",SystemClock.now,2000);
+        SystemClock.now+=65;
+        e.engineTick();
+        check(!e.isHolding && "false-wake".equals(e.lastTrigger),"stale touch cannot verify speculation");
+        e=new EngineProbe();
+        e.sample=SystemClock.now;
+        e.boostNowSpeculative("test",SystemClock.now,2000);
+        SystemClock.now+=65;
+        e.engineTick();
+        check(e.isHolding && e.interactionCount==1,"current touch verifies speculation");
         java.lang.System.out.println(passed+" service fixture checks passed");
     }
 }

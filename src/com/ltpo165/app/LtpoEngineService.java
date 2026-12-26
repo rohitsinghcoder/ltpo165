@@ -1012,7 +1012,7 @@ public class LtpoEngineService extends Service {
                     nowMs = SystemClock.uptimeMillis();
                     verificationMiss = actTs <= 0;
                     lastParked120DumpMs = nowMs;
-                    if (actTs > lastSeenUserActivityMs) {
+                    if (freshInput(c, actTs)) {
                         lastSeenUserActivityMs = actTs;
                         dumpMissStreak = 0;
                         interactionCount++;
@@ -1127,7 +1127,7 @@ public class LtpoEngineService extends Service {
                 if (gpu >= GPU_PARKED_TRIGGER_THRESHOLD && (nowMs - last60HzDumpMs) >= dump60HzBackoffMs) {
                     last60HzDumpMs = nowMs;
                     long actTs = PowerActivityProbe.readLastUserActivityUptimeMs(this);
-                    if (actTs > lastSeenUserActivityMs) {
+                    if (freshInput(c, actTs)) {
                         lastSeenUserActivityMs = actTs;
                         dump60HzBackoffMs = 300L;
                         if (recheckAfterProbe(c, nowMs, true)) {
@@ -1161,7 +1161,7 @@ public class LtpoEngineService extends Service {
             if (precision) {
                 long actTs = PowerActivityProbe.readLastUserActivityUptimeMs(this);
                 lastParked120DumpMs = nowMs;
-                if (actTs > lastSeenUserActivityMs) {
+                if (freshInput(c, actTs)) {
                     lastSeenUserActivityMs = actTs;
                     if (!recheckAfterProbe(c, nowMs, true)) return afterRejectedWake(c);
                     interactionCount++;
@@ -1200,7 +1200,7 @@ public class LtpoEngineService extends Service {
             if (gpuTriggered || heartbeatDue || (gpu < 0f && sinceDump >= 350L)) {
                 lastParked120DumpMs = nowMs;
                 long actTs = PowerActivityProbe.readLastUserActivityUptimeMs(this);
-                if (actTs > lastSeenUserActivityMs) {
+                if (freshInput(c, actTs)) {
                     lastSeenUserActivityMs = actTs;
                     parked120GpuDumpBackoffMs = 200L;
                     if (!recheckAfterProbe(c, nowMs, true)) return afterRejectedWake(c);
@@ -1225,6 +1225,13 @@ public class LtpoEngineService extends Service {
             return computeBoostSleepMs(nowMs, false);
         }
         return parked120Delay(staticDurationMs);
+    }
+
+    // A missed baseline can make a previous session's input look new on recovery.
+    // Never apply the minimum boost duration to a touch whose idle deadline passed.
+    private boolean freshInput(Config c, long timestampMs) {
+        return timestampMs > lastSeenUserActivityMs
+                && SystemClock.uptimeMillis() - timestampMs < c.idleMs + INPUT_THROTTLE_SLACK_MS;
     }
 
     // A slow power read can outlive the last foreground and brightness observations.

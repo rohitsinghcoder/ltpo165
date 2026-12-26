@@ -23,6 +23,8 @@ public final class PowerDumpTests {
         parser.feed(second, second.length);
         parser.finish(false);
         check(parser.value() == 220, "chunked excluding-attention value wins");
+        check(parser.valueAt(219) == -1, "a future preferred timestamp cannot extend the deadline");
+        check(parser.valueAt(220) == 220, "activity at completion is valid");
         check(!parser.denied(), "normal stream is not denied");
 
         parser.reset();
@@ -41,6 +43,7 @@ public final class PowerDumpTests {
         parser.feed(split, split.length);
         parser.finish(true);
         check(parser.value() == 789, "timeout retains only complete timestamps");
+        check(parser.valueAt(788) == -1, "timeout cannot promote a future plain timestamp");
 
         parser.reset();
         byte[] denied = ascii("Permission Denial: synthetic");

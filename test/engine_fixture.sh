@@ -7,6 +7,8 @@ sed '/^    \/\/ METHODS/,$d' EngineProbe.template
 sed -nE '
     /private static final (long|float|int) [A-Z_0-9]+ =/p
     /^    private (boolean|long) (engineTick|recheckAfterProbe)\(/,/^    }$/p
+    /^    private (void|boolean) (boostNow|boostNowSpeculative|freshInput)\(/,/^    }$/p
+    /^    private static boolean isLauncherOrSearch\(/,/^    }$/p
     /public enum State \{/,/^    }/p
     /private final Runnable retryReleaseRunnable =/,/^    };/p
     /private final GuardSchedule.Queue loopQueue =/,/^    };/p
