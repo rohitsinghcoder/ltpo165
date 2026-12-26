@@ -1,0 +1,211 @@
+package com.ltpo165.app;
+
+// Exact selected service methods inserted below; all Android-facing inputs are fake.
+final class EngineProbe {
+    static class Log {
+        static void w(String tag,String msg,Throwable... error) {}
+        static void d(String tag,String msg) {}
+    }
+    static final boolean DEBUG_LOG=false;
+    static final String TAG="fake";
+    static class Config {
+        boolean enabled=true,lowBrightGuard=true,showPill,neverParkGames;
+        int lowBrightThreshold=50,peakRateId=7;
+        long idleMs=2000;
+    }
+    Config cfg=new Config();
+    boolean destroyed,screenOn=true,powerSaveMode,isHolding,pkgIsPayment,pkgIsEligible=true,pkgIsGame;
+    boolean sawTouchIdle,pendingSpeculativeVerify,sawLowGpuWhileParked,brightnessObserverRegistered;
+    int heldRateId,releaseRetryCount,dumpMissStreak,currentBrightness=100;
+    long holdFailCooldownUntilMs,switchCount,speculativeVerifyAtMs,idleSinceMs,lastReleaseMs;
+    long lastSeenUserActivityMs,skippedSinceMs;
+    String lastTrigger;
+    State currentState=State.OFF;
+    Object session=new Object(),brightnessObserver=new Object();
+    ParkedGpu standardGpu=new ParkedGpu();
+    BrightnessScale brightnessScale=new BrightnessScale(255);
+    ThermalGuard thermal=new ThermalGuard(()->0);
+    int holds,releases,registrations,unregisters,stops,queries;
+    boolean failRelease,paymentOnSecondQuery;
+    DisplayOwner display=new DisplayOwner(new DisplayVote((high,enable,rate)->{
+        if(!high)throw new AssertionError("route");
+        if(enable)holds++;else releases++;
+        return !enable && failRelease ? -1 : 1;
+    }));
+    Object rateLock=display.rateLock;
+    EngineProbe(){display.attach(session);}
+    static class SystemClock {static long now; static long uptimeMillis(){return now;}}
+    static class PowerActivityProbe {
+        static boolean isWorking(EngineProbe e){return true;}
+        static long readLastUserActivityUptimeMs(EngineProbe e){
+            e.reads++;
+            SystemClock.now+=e.latency;
+            if(e.heats)e.thermal.report(3);
+            return e.sample;
+        }
+    }
+    boolean heats;
+    int reads;
+    long latency=200, sample=123;
+    static class MonitorService {static void vote(boolean a,boolean b){} static void voteError(){}}
+    static class Settings {static class System {
+        static final int SCREEN_BRIGHTNESS=1;
+        static int getUriFor(int x){return x;}
+    }}
+    EngineProbe getContentResolver(){return this;}
+    void registerContentObserver(int uri,boolean b,Object o){
+        if(++registrations==1)throw new SecurityException();
+    }
+    void unregisterContentObserver(Object o){unregisters++;}
+    int ticks;
+    final Runnable loopRunnable=()->ticks++,detachPillRunnable=()->{},stopIfDisabledRunnable=()->stops++;
+    static class Queue {
+        Runnable due;
+        long delay;
+        void post(Runnable task){task.run();}
+        void removeCallbacks(Runnable task){if(due==task)due=null;}
+        void postDelayed(Runnable task,long ms){
+            if(due!=null)throw new AssertionError("two timers");
+            due=task; delay=ms;
+        }
+        void fire(){Runnable r=due;due=null;r.run();}
+    }
+    Queue engineHandler=new Queue(),mainHandler=new Queue();
+    boolean isKeyguardLocked(){return false;}
+    boolean isFullscreenVideoPlaying(){return false;}
+    void resetForeground(){} void resetIdleTracking(){} void notifyListeners(){}
+    void syncDesiredPill(Config c){} void postUpdatePillIfVisible(){} void releaseStatusChanged(){}
+    void recordTransition(State state,String reason){} void refreshBrightnessCache(){}
+    boolean refreshForegroundAppIfPermitted(boolean a,boolean b,long c){queries++;return a;}
+    Object statusPillView;
+    long last60HzGpuMs, last60HzDumpMs, dump60HzBackoffMs, lastParked120DumpMs, parked120GpuDumpBackoffMs;
+    long falseWakeCooldownUntilMs, boostStartMs, boostDeadlineMs, interactionCount;
+    String currentPkg="app";
+    boolean lastUsageAllowed=true;
+    java.util.HashSet<String> seenHighHzPkgs=new java.util.HashSet<>();
+    static class OplusVrrBridge {
+        float renderHz=120;
+        static boolean readSnapshot(OplusVrrBridge v){return true;}
+    }
+    static class OplusOifaceBridge {
+        static float gpu;
+        static float readGpuLoad(){return gpu;}
+    }
+    OplusVrrBridge vrrSnap=new OplusVrrBridge();
+    long skippedBackoffMs(long t){return 1000;}
+    long parkedVrrDelay(long t){return 40;}
+    long parked120Delay(long t){return 40;}
+    long parked120HeartbeatMs(long t){return 2000;}
+    long computeUsageTtlMs(Config c,long t){return 150;}
+    void boostNowSpeculative(String s,long at,long duration){boostNow(s,at,duration);}
+    void recomputePkgFlags(){pkgIsPayment=paymentOnSecondQuery && queries>=2;}
+    void boostNow(String why,long when,long duration){acquireHold(cfg.peakRateId,State.BOOSTED,why);}
+    long computeBoostSleepMs(long t,boolean p){return 100;}
+    // METHODS
+    static int passed;
+    static void check(boolean ok,String message){if(!ok)throw new AssertionError(message);passed++;}
+    public static void main(String[] args){
+        EngineProbe e=new EngineProbe();
+        e.acquireHold(7,State.BOOSTED,"test");
+        e.failRelease=true;
+        e.cfg.enabled=false;
+        e.releaseHold(State.OFF,"master-off");
+        check(e.display.pending() && e.releases==1,"initial failure retained");
+        for(int i=1;i<=5;i++){
+            check(e.engineHandler.due==e.retryReleaseRunnable && e.engineHandler.delay==500L*i,"retry "+i);
+            e.engineHandler.fire();
+        }
+        check(e.releases==6 && e.engineHandler.due==null && e.stops==1 && e.display.pending(),"bounded shutdown");
+        e.failRelease=false;
+        e.recoverDisplay();
+        check(!e.display.pending() && e.releases==7 && e.engineHandler.due==null,"explicit recovery");
+        e=new EngineProbe();
+        e.acquireHold(7,State.BOOSTED,"test");
+        e.screenOn=false; e.failRelease=true;
+        e.releaseHold(State.PARKED_LTPO,"screen-off");
+        check(e.display.pending() && e.engineHandler.due==null,"no off timer");
+        e=new EngineProbe();
+        e.syncBrightnessObserver();
+        check(!e.brightnessObserverRegistered && e.engineHandler.due==null,"failure adds no poll");
+        e.currentBrightness=10;
+        e.evaluateForegroundAndMaybeBoost("config-on",true);
+        check(e.currentState==State.DIM_GUARD && e.engineHandler.due==null,"dim sleep");
+        e.screenOn=false;e.syncBrightnessObserver();
+        e.screenOn=true;e.syncBrightnessObserver();
+        check(e.brightnessObserverRegistered && e.registrations==2,"next screen-on retries");
+        e.cfg.showPill=true;
+        e.evaluateForegroundAndMaybeBoost("unlock",true);
+        check(e.engineHandler.due==e.loopRunnable && e.engineHandler.delay==250,"dim watch");
+        e.cfg.enabled=false;e.syncBrightnessObserver();e.scheduleLoop(400);
+        check(e.unregisters==1 && e.engineHandler.due==null,"master-off");
+        e=new EngineProbe();e.paymentOnSecondQuery=true;
+        e.evaluateForegroundAndMaybeBoost("unlock",true);
+        check(e.queries==2 && e.holds==0 && e.currentState==State.SKIPPED_APP,"payment during slow probe");
+        e=new EngineProbe();e.heats=true;
+        e.evaluateForegroundAndMaybeBoost("unlock",true);
+        check(e.thermal.blocked() && e.holds==0,"severe during slow probe");
+        e=new EngineProbe();e.thermal=new ThermalGuard(()->3);
+        e.evaluateForegroundAndMaybeBoost("unlock",true);
+        check(e.currentState==State.THERMAL_GUARD && e.holds==0,"first tick severe");
+        e=new EngineProbe();e.evaluateForegroundAndMaybeBoost("unlock",true);
+        check(e.holds==1,"eligible positive control");
+        e=new EngineProbe();
+        e.acquireHold(7,State.BOOSTED,"test");
+        e.failRelease=true;
+        e.releaseHold(State.PARKED_LTPO,"idle-timeout");
+        long before=SystemClock.now;
+        e.evaluateForegroundAndMaybeBoost("config-on",true);
+        check(SystemClock.now==before && e.engineHandler.due==e.retryReleaseRunnable,"only retry pending");
+        e.failRelease=false;
+        e.engineHandler.fire();
+        check(e.ticks==1 && !e.display.pending(),"resume on confirmed release");
+        e=new EngineProbe();e.paymentOnSecondQuery=true;
+        e.acquireHold(7,State.BOOSTED,"test");
+        SystemClock.now=1000;
+        e.engineTick();
+        check(!e.isHolding && e.currentState==State.SKIPPED_APP,"payment during active deadline probe");
+        e=new EngineProbe();e.heats=true;
+        e.acquireHold(7,State.BOOSTED,"test");
+        e.engineTick();
+        check(!e.isHolding && e.currentState==State.THERMAL_GUARD,"heat during active probe");
+        e=new EngineProbe();
+        e.acquireHold(7,State.BOOSTED,"test");
+        SystemClock.now=2200;
+        e.engineTick();
+        check(!e.isHolding,"deadline 2273 ms expires while probe runs");
+        e=new EngineProbe();
+        SystemClock.now=e.lastParked120DumpMs=4000;
+        OplusOifaceBridge.gpu=0;
+        e.engineTick();
+        OplusOifaceBridge.gpu=-1;
+        e.engineTick();
+        OplusOifaceBridge.gpu=0.5f;
+        e.engineTick();
+        check(e.holds==0,"invalid GPU sample invalidates precision baseline");
+        e=new EngineProbe();
+        SystemClock.now=5000;
+        e.sample=-1;
+        e.acquireHold(7,State.BOOSTED,"test");
+        e.pendingSpeculativeVerify=true;
+        e.boostDeadlineMs=5100;
+        check(e.engineTick()==150 && e.reads==1,"timeout crossing deadline gets one grace interval");
+        e=new EngineProbe();
+        e.latency=10;
+        e.sample=SystemClock.now;
+        e.acquireHold(7,State.BOOSTED,"test");
+        e.engineTick();
+        check(e.queries==1 && e.isHolding,"fast active probe adds no foreground query");
+        e=new EngineProbe();
+        e.acquireHold(7,State.BOOSTED,"test");
+        e.failRelease=true;
+        e.releaseHold(State.PARKED_LTPO,"test");
+        check(e.engineTick()==0 && e.reads==0,"pending vote sleeps");
+        e.cfg.showPill=true;
+        check(e.engineTick()==250 && e.reads==0,"only watch payments while pending");
+        e.powerSaveMode=true;
+        e.failRelease=false;
+        e.engineHandler.fire();
+        check(e.ticks==0,"recovery in power saver cannot rearm");
+        java.lang.System.out.println(passed+" service fixture checks passed");
+    }
+}

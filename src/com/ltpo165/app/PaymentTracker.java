@@ -3,7 +3,6 @@ package com.ltpo165.app;
 import android.app.usage.UsageEvents;
 
 import java.util.HashMap;
-import java.util.Iterator;
 import java.util.Map;
 
 /**
@@ -18,6 +17,7 @@ final class PaymentTracker {
     private static final int MAX_ENTRIES = 64;
     private final Map<String, Long> resumedTs = new HashMap<>();
     private final Map<String, Long> stoppedTs = new HashMap<>();
+    private boolean overflow;
 
     // A paused activity can remain on screen under a dialog or in split screen.
     void onEvent(int type, String pkg, String cls, long wallTs) {
@@ -26,8 +26,10 @@ final class PaymentTracker {
     }
 
     synchronized void onResumed(String pkg, String cls, long wallTs) {
-        if (!Prefs.isPaymentPackage(pkg)) return;
+        if (overflow || !Prefs.isPaymentPackage(pkg)) return;
         String key = componentKey(pkg, cls);
+        Long stop = stoppedTs.get(key);
+        if (stop != null && wallTs <= stop) return;
         Long prev = resumedTs.get(key);
         if (prev == null || wallTs > prev) {
             resumedTs.put(key, wallTs);
@@ -36,7 +38,7 @@ final class PaymentTracker {
     }
 
     synchronized void onStopped(String pkg, String cls, long wallTs) {
-        if (!Prefs.isPaymentPackage(pkg)) return;
+        if (overflow || !Prefs.isPaymentPackage(pkg)) return;
         String key = componentKey(pkg, cls);
         Long prev = stoppedTs.get(key);
         if (prev == null || wallTs > prev) {
@@ -50,30 +52,15 @@ final class PaymentTracker {
     }
 
     synchronized boolean hasActivePaymentActivity() {
-        if (resumedTs.isEmpty()) return false;
-        Iterator<Map.Entry<String, Long>> it = resumedTs.entrySet().iterator();
-        while (it.hasNext()) {
-            Map.Entry<String, Long> e = it.next();
-            Long stop = stoppedTs.get(e.getKey());
-            if (stop != null && stop >= e.getValue()) {
-                it.remove();
-            } else {
-                return true;
-            }
-        }
-        return false;
+        return overflow || !resumedTs.isEmpty();
     }
 
     synchronized int activeCount() {
-        int count = 0;
-        for (Map.Entry<String, Long> e : resumedTs.entrySet()) {
-            Long stop = stoppedTs.get(e.getKey());
-            if (stop == null || stop < e.getValue()) count++;
-        }
-        return count;
+        return resumedTs.size();
     }
 
     synchronized void clear() {
+        overflow = false;
         resumedTs.clear();
         stoppedTs.clear();
     }
@@ -84,6 +71,8 @@ final class PaymentTracker {
 
     private void pruneIfNeeded() {
         if (stoppedTs.size() > MAX_ENTRIES) stoppedTs.clear();
-        if (resumedTs.size() > MAX_ENTRIES) resumedTs.clear();
+        // Losing a possibly visible payment window must never re-enable the pill.
+        // Freeze the bounded snapshot until the next session reset.
+        if (resumedTs.size() > MAX_ENTRIES) overflow = true;
     }
 }

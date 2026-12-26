@@ -86,6 +86,14 @@ public final class ForegroundTests {
         check(tracker.currentPackage().isEmpty(), "component overflow pauses explicit rules");
         tracker.onEvent(ACTIVITY_RESUMED, BANK, "Pay", 80_500);
         check(tracker.payments.hasActivePaymentActivity(), "overflow still tracks payment windows");
+        tracker.payments.clear();
+        for (int i = 0; i < 65; i++)
+            tracker.payments.onResumed(BANK, "Payment" + i, 81_000 + i);
+        check(tracker.payments.hasActivePaymentActivity(), "capacity cannot prove all payments closed");
+        tracker.payments.onStopped(BANK, "Payment64", 82_000);
+        check(tracker.payments.hasActivePaymentActivity(), "one stop cannot resolve an overflow");
+        tracker.reset(83_000, 64_000);
+        check(!tracker.payments.hasActivePaymentActivity(), "session reset clears overflow");
         System.out.println("ALL " + passed + " FOREGROUND TESTS PASSED!");
     }
 }

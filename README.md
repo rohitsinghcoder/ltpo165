@@ -45,6 +45,8 @@ Open **Battery monitor → Record usage** to opt in. The recorder runs inside LT
 
 Charging, unsupported counters and uncertain intervals do not contribute to the drain comparison. Opening the monitor closes the current interval. Stop recording from the monitor or its notification. Data stays in a private local database with a rolling 90-day history. CSV export uses the Android file picker. Clearing history stops recording and leaves any exports intact.
 
+Version 2.5.2 shows the average brightness setting alongside its scale maximum. If the scale changed or is unknown, the monitor hides the average and keeps the valid battery measurements. The Motion test now uses each frame's intended display time to handle delayed reports.
+
 Version 2.5.1 corrects the **Dim** and **Higher** filters for existing readings as well as new ones. Recheck comparisons made with those filters in 2.5.0. A still display test reports success only after its reading has been saved.
 
 See [measurement details and limitations](docs/evaluation.md) before interpreting a difference as battery savings.

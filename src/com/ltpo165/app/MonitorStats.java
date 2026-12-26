@@ -74,6 +74,7 @@ final class MonitorStats {
         long ms, uah, cpu, peak, boosts, failures, falseWakes, dumps;
         long frames, late, frameNanos, lost;
         double temperature = Double.NaN, brightness = Double.NaN;
+        int brightnessMax;
         // Half-millisecond upper bounds, last bucket holds everything above 127.5 ms.
         private final long[] bins = new long[257];
 

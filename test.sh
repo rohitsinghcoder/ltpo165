@@ -248,6 +248,8 @@ javac --release 11 -cp "$ANDROID_JAR" -d "$OUT/classes" \
   "$PROJ/src/com/ltpo165/app/DisplayVote.java" \
   "$PROJ/src/com/ltpo165/app/DisplayOwner.java" \
   "$PROJ/test/DisplayOwnerTests.java" \
+  "$PROJ/src/com/ltpo165/app/TileRecovery.java" \
+  "$PROJ/test/TileRecoveryTests.java" \
   "$PROJ/src/com/ltpo165/app/OplusRateBridge.java" \
   "$PROJ/src/com/ltpo165/app/OplusVrrBridge.java" \
   "$PROJ/src/com/ltpo165/app/OplusOifaceBridge.java" \
@@ -256,7 +258,10 @@ javac --release 11 -cp "$ANDROID_JAR" -d "$OUT/classes" \
   "$PROJ/src/com/ltpo165/app/ParkedGpu.java" \
   "$PROJ/src/com/ltpo165/app/ThermalGuard.java" \
   "$PROJ/test/DisplayGuardTests.java" \
+  "$PROJ/src/com/ltpo165/app/PowerDumpParser.java" \
+  "$PROJ/src/com/ltpo165/app/PowerProbeHealth.java" \
   "$PROJ/src/com/ltpo165/app/PowerActivityProbe.java" \
+  "$PROJ/test/PowerDumpTests.java" \
   "$PROJ/src/com/ltpo165/app/Prefs.java" \
   "$PROJ/src/com/ltpo165/app/PaymentTracker.java" \
   "$PROJ/src/com/ltpo165/app/ForegroundTracker.java" \
@@ -264,20 +269,33 @@ javac --release 11 -cp "$ANDROID_JAR" -d "$OUT/classes" \
   "$OUT/src/com/ltpo165/app/EngineUnitTests.java"
 
 java -cp "$OUT/classes:$ANDROID_JAR" com.ltpo165.app.EngineUnitTests
+java -cp "$OUT/classes:$ANDROID_JAR" com.ltpo165.app.PowerDumpTests
 java -cp "$OUT/classes:$ANDROID_JAR" com.ltpo165.app.DisplayOwnerTests
 java -cp "$OUT/classes:$ANDROID_JAR" com.ltpo165.app.ForegroundTests
+java -cp "$OUT/classes:$ANDROID_JAR" com.ltpo165.app.TileRecoveryTests
 java -cp "$OUT/classes:$ANDROID_JAR" com.ltpo165.app.TelemetryTests
 java -cp "$OUT/classes:$ANDROID_JAR" com.ltpo165.app.DisplayGuardTests
+python3 "$PROJ/test/monitor_history_tests.py"
 
 javac --release 11 -d "$OUT/classes" \
   "$PROJ/src/com/ltpo165/app/MonitorStats.java" \
+  "$PROJ/src/com/ltpo165/app/GuardSchedule.java" \
+  "$PROJ/test/GuardScheduleTests.java" \
   "$PROJ/src/com/ltpo165/app/TrialSave.java" \
   "$PROJ/test/TrialSaveTests.java" \
   "$PROJ/test/MonitorTests.java"
+java -cp "$OUT/classes" com.ltpo165.app.GuardScheduleTests
 java -cp "$OUT/classes" com.ltpo165.app.MonitorTests
 java -cp "$OUT/classes" com.ltpo165.app.TrialSaveTests
 
+bash "$PROJ/test/engine_fixture.sh" > "$OUT/src/com/ltpo165/app/EngineProbe.java"
+javac --release 11 -cp "$OUT/classes:$ANDROID_JAR" -d "$OUT/classes" "$OUT/src/com/ltpo165/app/EngineProbe.java"
+java -cp "$OUT/classes:$ANDROID_JAR" com.ltpo165.app.EngineProbe
+
 javac --release 11 -d "$OUT/classes" \
+  "$PROJ/src/com/ltpo165/app/MotionFrameWindow.java" \
   "$PROJ/src/com/ltpo165/app/SelectionMotion.java" \
+  "$PROJ/test/MotionFrameWindowTests.java" \
   "$PROJ/test/SelectionTests.java"
+java -cp "$OUT/classes" com.ltpo165.app.MotionFrameWindowTests
 java -cp "$OUT/classes" com.ltpo165.app.SelectionTests
