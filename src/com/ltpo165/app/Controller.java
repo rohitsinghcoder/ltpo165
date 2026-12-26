@@ -50,7 +50,10 @@ final class Controller {
 
     static void refreshPermissions() {
         LtpoEngineService service = LtpoEngineService.getInstance();
-        if (service != null) service.refreshPermissionsNow();
+        if (service != null) {
+            service.retryBrightnessObserver();
+            service.refreshPermissionsNow();
+        }
     }
 
     static void changed(Context c) {
@@ -80,6 +83,7 @@ final class Controller {
             case GAME_HOLD: return "Game boost";
             case SKIPPED_APP: return "App excluded";
             case DIM_GUARD: return "Low light guard";
+            case THERMAL_GUARD: return "Thermal guard";
             default: return "Standby";
         }
     }
@@ -96,6 +100,7 @@ final class Controller {
                 : ("Selected only (" + Prefs.getArmedApps(c).size() + ")");
         return service.getSwitchCount() + " requests  ·  " + service.getInteractionCount()
                 + " input estimates\nLast event  ·  " + service.getLastTrigger()
+                + "\n" + service.brightnessSummary()
                 + "\nScope  ·  " + scope
                 + "\nForeground  ·  " + fg;
     }

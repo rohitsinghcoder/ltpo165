@@ -96,8 +96,8 @@ public final class OplusVrrBridge {
     }
 
     /**
-     * Reads full `<reason>_<renderHz>_<modeHz>` into {@code out} with zero allocations.
-     * Returns true iff a valid positive `renderHz` was parsed.
+     * Parses the Binder reply into {@code out} without allocating temporary fields.
+     * Requires a nonnegative reason and two positive rates.
      */
     public static boolean readSnapshot(Snapshot out) {
         if (out == null) return false;
@@ -113,12 +113,12 @@ public final class OplusVrrBridge {
         try {
             data.writeInterfaceToken(IFACE_NAME);
             boolean ok = svc.transact(infoTx(), data, reply, 0);
-            if (!ok) {
+            if (!ok || reply.dataAvail() < Integer.BYTES) {
                 recordFailure(now, null);
                 return false;
             }
             reply.readException();
-            if (parseSnapshot(reply.readString(), out)) {
+            if (reply.dataAvail() >= Integer.BYTES && parseSnapshot(reply.readString(), out)) {
                 consecutiveFailures.set(0);
                 return true;
             }
@@ -155,34 +155,40 @@ public final class OplusVrrBridge {
 
     /** Parses `<reason>_<renderHz>_<modeHz>` inline with zero substring/regex allocations. */
     static boolean parseSnapshot(String raw, Snapshot out) {
-        if (raw == null || out == null) return false;
-        int len = raw.length();
-        int first = raw.indexOf('_');
-        if (first <= 0 || first + 1 >= len) return false;
-        int second = raw.indexOf('_', first + 1);
-        if (second <= first + 1) return false;
-
-        int reason = parseIntRange(raw, 0, first);
-        float renderHz = parseFloatRange(raw, first + 1, second);
-        if (renderHz <= 0f) return false;
-        int third = raw.indexOf('_', second + 1);
-        int modeEnd = (third > second) ? third : len;
-        float modeHz = (second + 1 < modeEnd) ? parseFloatRange(raw, second + 1, modeEnd) : -1f;
-
-        out.reason = reason;
-        out.renderHz = renderHz;
-        out.modeHz = modeHz;
-        return true;
+        if (out == null) return false;
+        if (parseRates(raw, out) > 0f) return true;
+        out.reset();
+        return false;
     }
 
-    /** Parses middle float of `<int>_<renderHz>_<modeHz>` inline with zero allocations. */
+    /** Returns the render rate only for a complete, valid snapshot. */
     static float parseMiddleFloat(String raw) {
+        return parseRates(raw, null);
+    }
+
+    private static float parseRates(String raw, Snapshot out) {
         if (raw == null) return -1f;
+        int len = raw.length();
         int first = raw.indexOf('_');
-        if (first < 0 || first + 1 >= raw.length()) return -1f;
+        if (first <= 0 || first + 1 >= len) return -1f;
         int second = raw.indexOf('_', first + 1);
         if (second <= first + 1) return -1f;
-        return parseFloatRange(raw, first + 1, second);
+
+        int reason = parseIntRange(raw, 0, first);
+        if (reason < 0) return -1f;
+        float renderHz = parseFloatRange(raw, first + 1, second);
+        if (renderHz <= 0f) return -1f;
+        // Allow optional vendor fields after the mode rate.
+        int third = raw.indexOf('_', second + 1);
+        float modeHz = parseFloatRange(raw, second + 1, third < 0 ? len : third);
+        if (modeHz <= 0f) return -1f;
+
+        if (out != null) {
+            out.reason = reason;
+            out.renderHz = renderHz;
+            out.modeHz = modeHz;
+        }
+        return renderHz;
     }
 
     private static int parseIntRange(String s, int start, int end) {

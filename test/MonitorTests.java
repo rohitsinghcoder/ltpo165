@@ -80,6 +80,14 @@ public final class MonitorTests {
         trial.surface = GRAY;
         Reading end = reading(TRIAL_MS, 3_796_000);
         check(classify(trial, end) == Reason.VALID, "complete gray trial");
+        trial.brightnessMax = 255;
+        end.brightnessMax = 4095;
+        check(classify(trial, end) == Reason.BRIGHTNESS_SCALE, "trial cannot cross brightness scales");
+        trial.surface = EVERYDAY;
+        check(classify(trial, end) == Reason.BRIGHTNESS_SCALE, "exclude scale change in ordinary use");
+        trial.brightnessMax = 4095;
+        check(classify(trial, end) == Reason.VALID, "new scale resumes cleanly");
+        trial.brightnessMax = end.brightnessMax = 0;
         trial.surface = LIGHT;
         check(classify(trial, end) == Reason.VALID, "complete light trial");
         check(classify(trial, reading(30_000, trial.charge)) == Reason.INTERRUPTED, "early stop");

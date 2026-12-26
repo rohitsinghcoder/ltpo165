@@ -46,6 +46,15 @@ The [Android 16 display callback](https://developer.android.com/reference/androi
 - **Foreground detection.** [Android distinguishes pause from stop](https://developer.android.com/reference/android/app/usage/UsageEvents.Event#ACTIVITY_STOPPED). Usage events can arrive late and package matching is incomplete. Test split screen, dialogs, revoked access and long-running apps. Keep the indicator off for payment use. [Play Integrity](https://developer.android.com/google/play/integrity/verdicts) includes overlay risk signals. Each payment app makes its own decision.
 - **Heuristics.** Landscape with active music can suppress a boost even outside video. Portrait video can still trigger GPU activity. Precision mode reads system diagnostics and can stall the worker while a read waits up to 600 ms. Compare these separately after the baseline study.
 
+## Display guard checks before release
+
+Run `bash test.sh` first. The JVM replay uses a constant 120 Hz render hint, 40 ms ticks and no display callback. When GPU load rises at 100 ms after an idle release, the detector requests a boost at 200 ms. It takes one extra GPU reading on an existing tick. These times describe simulated inputs. Measure panel response and energy separately on the OnePlus 15.
+
+1. Enable Low light guard. Compare the reading and cutoff in Settings with the service dump. At a maximum of 4095 and a threshold of 50, the guard should block at 802 and allow 803. Check below and above the cutoff, then lock, change brightness in Battery Saver, unlock and exit Battery Saver. Verify that the controller uses the new value. Check the monitor CSV for excluded intervals if the maximum changes.
+2. With Precision off, alternate rapid second swipes with stationary pages and playing video. Record missed boosts and unintended boosts separately. Repeat with Precision enabled. Switch to an excluded app while unlocking and check that a delayed input read cannot restore a vote there.
+3. If Android reports severe heat during normal use, confirm the vote clears. Keep the indicator off and verify the controller waits for a cooling notification when thermal callbacks are available. Check foreground detection with the optional indicator in a separate session. Avoid deliberately heating the phone.
+4. Check that locking the phone and turning the master switch off both release the vote. Confirm the recorder still works with the master off. Check the actual panel minimum separately from the vendor render hint.
+
 ## Four-week comparison on one phone
 
 1. **Pilot the recorder for two days.** Use the same optional local recorder in both conditions, independent of the boost service. Verify that disabling dynamic refresh stops the engine and removes the vote. Verify counter direction, step size and missing samples. Run matched idle trials with the recorder on and off to estimate its own cost.

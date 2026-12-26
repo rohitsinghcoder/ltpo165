@@ -49,12 +49,13 @@ final class MonitorStats {
         }
     }
 
-    enum Reason { VALID, POWER, UNKNOWN_MODE, GAP, COUNTER, INTERRUPTED }
+    enum Reason { VALID, POWER, UNKNOWN_MODE, GAP, COUNTER, INTERRUPTED, BRIGHTNESS_SCALE }
 
     static Reason classify(Reading a, Reading b) {
         if (!a.unplugged || !b.unplugged) return Reason.POWER;
         if (a.mode == UNKNOWN || a.releaseEpoch != b.releaseEpoch || (a.releaseEpoch & 1L) != 0
                 || (b.mode == UNKNOWN && !(b.stopping && a.mode > 0))) return Reason.UNKNOWN_MODE;
+        if (a.brightnessMax != b.brightnessMax) return Reason.BRIGHTNESS_SCALE;
         long duration = b.elapsed - a.elapsed;
         if (a.surface > 0 && (duration < TRIAL_MS - 500L || duration > TRIAL_MS + 2_000L
                 || !a.interactive || !b.interactive || a.mode != b.mode || a.idleMs != b.idleMs

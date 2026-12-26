@@ -250,6 +250,12 @@ javac --release 11 -cp "$ANDROID_JAR" -d "$OUT/classes" \
   "$PROJ/test/DisplayOwnerTests.java" \
   "$PROJ/src/com/ltpo165/app/OplusRateBridge.java" \
   "$PROJ/src/com/ltpo165/app/OplusVrrBridge.java" \
+  "$PROJ/src/com/ltpo165/app/OplusOifaceBridge.java" \
+  "$PROJ/test/TelemetryTests.java" \
+  "$PROJ/src/com/ltpo165/app/BrightnessScale.java" \
+  "$PROJ/src/com/ltpo165/app/ParkedGpu.java" \
+  "$PROJ/src/com/ltpo165/app/ThermalGuard.java" \
+  "$PROJ/test/DisplayGuardTests.java" \
   "$PROJ/src/com/ltpo165/app/PowerActivityProbe.java" \
   "$PROJ/src/com/ltpo165/app/Prefs.java" \
   "$PROJ/src/com/ltpo165/app/PaymentTracker.java" \
@@ -260,6 +266,8 @@ javac --release 11 -cp "$ANDROID_JAR" -d "$OUT/classes" \
 java -cp "$OUT/classes:$ANDROID_JAR" com.ltpo165.app.EngineUnitTests
 java -cp "$OUT/classes:$ANDROID_JAR" com.ltpo165.app.DisplayOwnerTests
 java -cp "$OUT/classes:$ANDROID_JAR" com.ltpo165.app.ForegroundTests
+java -cp "$OUT/classes:$ANDROID_JAR" com.ltpo165.app.TelemetryTests
+java -cp "$OUT/classes:$ANDROID_JAR" com.ltpo165.app.DisplayGuardTests
 
 javac --release 11 -d "$OUT/classes" \
   "$PROJ/src/com/ltpo165/app/MonitorStats.java" \

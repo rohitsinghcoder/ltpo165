@@ -61,13 +61,14 @@ public final class OplusOifaceBridge {
         Parcel reply = Parcel.obtain();
         try {
             data.writeInterfaceToken(IFACE_NAME);
-            if (!svc.transact(TX_GET_GPU_LOAD, data, reply, 0)) {
+            if (!svc.transact(TX_GET_GPU_LOAD, data, reply, 0) || reply.dataAvail() < Integer.BYTES) {
                 recordFailure(now);
                 return -1f;
             }
             reply.readException();
-            float load = reply.readFloat();
-            if (Float.isFinite(load) && load >= 0f) {
+            // A missing float must never count as an idle GPU sample.
+            float load = reply.dataAvail() >= Float.BYTES ? reply.readFloat() : -1f;
+            if (isValidGpuLoad(load)) {
                 consecutiveFailures.set(0);
                 return load;
             }
@@ -84,6 +85,11 @@ public final class OplusOifaceBridge {
             data.recycle();
             reply.recycle();
         }
+    }
+
+    static boolean isValidGpuLoad(float load) {
+        // Engine thresholds use a fraction. Reject unknown units instead of rescaling.
+        return load >= 0f && load <= 1f;
     }
 
     private static void recordFailure(long now) {
