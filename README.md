@@ -8,20 +8,42 @@ LTPO 165 requests **165 Hz or 144 Hz during interaction** on the OnePlus 15 with
 [Download the latest signed APK](https://github.com/rohitsinghcoder/ltpo165/releases/latest) · [Battery monitor and study guide](docs/evaluation.md)
 
 <p align="center">
-  <img src="docs/screens/cover.webp" width="820" alt="LTPO 165 on the OnePlus 15">
+  <img src="docs/screens/cover.webp" width="720" alt="LTPO 165 on the OnePlus 15 showing 165 Hz boost active in dark mode and system refresh in light mode">
 </p>
 
-On-device captures show a boost request in dark mode, a return to system refresh in light mode and the motion test. These screens show the requested state, not a measurement of panel frequency.
+On-device captures show a boost request in dark mode, a return to system refresh in light mode and the motion test, alongside previews of the battery monitor (recording off, no history yet) and animated peak/delay controls. These screens show the requested state, not a measurement of panel frequency.
 
-<details>
-<summary>View 3 screenshots</summary>
+<table>
+  <tr>
+    <td align="center" valign="top" width="240">
+      <a href="docs/screens/ltpo.webp"><img src="docs/screens/ltpo.webp" width="205" alt="LTPO 165 dark dashboard showing 165 Hz peak with boost active and two-second idle delay"></a><br>
+      <sub><b>165 Hz boost active</b><br>Dark mode on-device capture</sub>
+    </td>
+    <td align="center" valign="top" width="240">
+      <a href="docs/screens/ltpo-light.webp"><img src="docs/screens/ltpo-light.webp" width="205" alt="LTPO 165 light dashboard with refresh control returned to ColorOS system refresh"></a><br>
+      <sub><b>System refresh</b><br>Light mode returned to ColorOS</sub>
+    </td>
+    <td align="center" valign="top" width="240">
+      <a href="docs/monitor.png"><img src="docs/monitor.png" width="205" alt="Battery monitor preview with usage recording off and no drain history yet"></a><br>
+      <sub><b>Battery monitor</b><br>Preview with recording off</sub>
+    </td>
+  </tr>
+</table>
 
-<p align="center">
-  <a href="docs/screens/ltpo.webp"><img src="docs/screens/ltpo.webp" width="30%" alt="165 Hz boost request"></a>
-  <a href="docs/screens/ltpo-light.webp"><img src="docs/screens/ltpo-light.webp" width="30%" alt="System refresh"></a>
-  <a href="docs/screens/motion.webp"><img src="docs/screens/motion.webp" width="30%" alt="Motion test scale"></a>
-</p>
-</details>
+<table>
+  <tr>
+    <td align="center" valign="top" width="360">
+      <a href="docs/screens/motion.webp"><img src="docs/screens/motion.webp" width="250" alt="Motion test scale showing active boost while swiping and idle return behavior"></a><br>
+      <sub><b>Motion test scale</b><br>Verify boost and idle release on device</sub>
+    </td>
+    <td align="center" valign="top" width="360">
+      <a href="docs/controls.gif"><img src="docs/controls.gif" width="250" alt="Animated preview of dragging the peak refresh rate and idle delay controls"></a><br>
+      <sub><b>Controls in motion</b><br>Peak rate &amp; idle delay dial animation</sub>
+    </td>
+  </tr>
+</table>
+
+[View LTPO 165 in the portfolio ↗](https://rohit-singh-dev.vercel.app/#project/ltpo165)
 
 ## Why switch modes?
 
@@ -49,8 +71,6 @@ Open **Battery monitor → Record usage** to opt in. The recorder runs inside LT
 4. Use **Match conditions** to compare similar brightness settings, manual or auto brightness, system theme and idle delay. Historical filters leave the live controller alone.
 5. Swipe the **Motion test** scale in each mode while unplugged to compare frame timing in this app on Android 12 or later. The recorder also counts boosts, false wakes and failed display requests.
 6. Use **Still display test** to show either dark gray or light gray for 70 seconds. Repeat at the same fixed brightness. The two backgrounds have separate results and stay out of everyday totals. ColorOS render and mode values cannot confirm a physical 1 Hz refresh.
-
-<img src="docs/monitor.png" width="310" alt="Battery monitor with recording off and no history yet">
 
 Charging, unsupported counters and uncertain intervals do not contribute to the drain comparison. Opening the monitor closes the current interval. Stop recording from the monitor or its notification. Data stays in a private local database with a rolling 90-day history. CSV export uses the Android file picker. Clearing history stops recording and leaves any exports intact.
 
