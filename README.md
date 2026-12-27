@@ -7,12 +7,21 @@ LTPO 165 requests **165 Hz or 144 Hz during interaction** on the OnePlus 15 with
 
 [Download the latest signed APK](https://github.com/rohitsinghcoder/ltpo165/releases/latest) · [Battery monitor and study guide](docs/evaluation.md)
 
-<p>
-  <img src="docs/dark.png" width="310" alt="Dark dashboard with 165 Hz peak and two-second idle delay">
-  <img src="docs/light.png" width="310" alt="Light dashboard with the same settings">
+<p align="center">
+  <img src="docs/screens/cover.webp" width="820" alt="LTPO 165 on the OnePlus 15">
 </p>
 
-Native Android layout previews with example state. The number is your selected peak. **System refresh** means the controller has handed the choice back to ColorOS.
+On-device captures show a boost request in dark mode, a return to system refresh in light mode and the motion test. These screens show the requested state, not a measurement of panel frequency.
+
+<details>
+<summary>View 3 screenshots</summary>
+
+<p align="center">
+  <a href="docs/screens/ltpo.webp"><img src="docs/screens/ltpo.webp" width="30%" alt="165 Hz boost request"></a>
+  <a href="docs/screens/ltpo-light.webp"><img src="docs/screens/ltpo-light.webp" width="30%" alt="System refresh"></a>
+  <a href="docs/screens/motion.webp"><img src="docs/screens/motion.webp" width="30%" alt="Motion test scale"></a>
+</p>
+</details>
 
 ## Why switch modes?
 
