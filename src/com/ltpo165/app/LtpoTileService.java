@@ -17,23 +17,29 @@ public class LtpoTileService extends TileService {
         super.onClick();
         boolean enabled = Prefs.isEnabled(this);
         LtpoEngineService svc = LtpoEngineService.getInstance();
-        if (LtpoEngineService.isReleasePending()) {
-            if (svc == null) LtpoEngineService.start(this);
-            else svc.onConfigChanged();
-        } else if (svc != null) {
-            boolean next = !enabled;
-            Prefs.setEnabled(this, next);
-            svc.onConfigChanged();
-        } else if (enabled) {
-            // Service was killed by OEM or blocked at boot: recover in 1 tap instead of disabling.
-            if (!LtpoEngineService.start(this)) {
+        switch (TileRecovery.choose(enabled, svc != null, LtpoEngineService.isReleasePending())) {
+            case RETRY_RUNNING:
+                svc.onConfigChanged();
+                break;
+            case START_RECOVERY:
+                LtpoEngineService.start(this);
+                break;
+            case DISABLE_RUNNING:
                 Prefs.setEnabled(this, false);
-            }
-        } else {
-            Prefs.setEnabled(this, true);
-            if (!LtpoEngineService.start(this)) {
-                Prefs.setEnabled(this, false);
-            }
+                svc.onConfigChanged();
+                break;
+            case ENABLE_RUNNING:
+                Prefs.setEnabled(this, true);
+                svc.onConfigChanged();
+                break;
+            case START_ENABLED:
+                // Service was killed by OEM or blocked at boot: recover instead of disabling.
+                if (!LtpoEngineService.start(this)) Prefs.setEnabled(this, false);
+                break;
+            case ENABLE_AND_START:
+                Prefs.setEnabled(this, true);
+                if (!LtpoEngineService.start(this)) Prefs.setEnabled(this, false);
+                break;
         }
         syncTile();
     }

@@ -248,14 +248,14 @@ public final class MonitorActivity extends Ui {
         metric("App CPU", measure(a.cpuSecondsPerHour(), " s/h"), measure(b.cpuSecondsPerHour(), " s/h"));
         metric("Battery temp", measure(a.temperature, " °C"), measure(b.temperature, " °C"));
         if (interactive) {
-            metric("Brightness¹", raw(a.brightness), raw(b.brightness));
+            metric("Brightness¹", raw(a), raw(b));
             metric("Peak time", "—", measure(b.peakPercent(), "%"));
             metric("Boosts", "—", count(b, b.boosts));
             metric("False wakes", "—", count(b, b.falseWakes));
             metric("Request errors", "—", count(b, b.failures));
             if (b.failures > 0) note(detail, "Some display requests failed. Compare peak time and check controller status before judging this setting.");
             metric("Power probes", "—", count(b, b.dumps));
-            note(detail, "¹ Average Android brightness setting, in device units. Try to match brightness in both modes.");
+            note(detail, "¹ Average Android setting / scale maximum. A dash means the scale changed or data is missing.");
             if (surface != EVERYDAY) return;
             divider(detail, 0);
             gap(detail, 8);
@@ -268,7 +268,10 @@ public final class MonitorActivity extends Ui {
         }
     }
 
-    private static String raw(double value) { return Double.isFinite(value) ? fmt("%.0f", value) : "—"; }
+    private static String raw(Totals t) {
+        return Double.isFinite(t.brightness) && t.brightnessMax > 0
+                ? fmt("%.0f/%d", t.brightness, t.brightnessMax) : "—";
+    }
 
     private static String tail(Totals t) {
         double p95 = t.p95();

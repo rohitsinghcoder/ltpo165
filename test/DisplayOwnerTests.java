@@ -77,6 +77,69 @@ public final class DisplayOwnerTests {
         check(!slow.hold(second, 4), "must recover before changing rate");
         check(slow.release(second) && !slow.pending(), "replacement recovers blocked vote");
         check(slow.hold(second, 4) && slow.release(second), "normal operation resumes");
+
+        class SlowRelease implements DisplayVote.Transport {
+            final CountDownLatch entered = new CountDownLatch(1), resumeRelease = new CountDownLatch(1);
+            volatile int result = OplusRateBridge.RESULT_OK;
+            public int request(boolean high, boolean enable, int rate) {
+                if (enable) return OplusRateBridge.RESULT_OK;
+                entered.countDown();
+                try {
+                    if (!resumeRelease.await(8, TimeUnit.SECONDS))
+                        throw new AssertionError("release fixture timed out");
+                }
+                catch (InterruptedException e) { throw new AssertionError(e); }
+                return result;
+            }
+        }
+
+        SlowRelease slowSuccess = new SlowRelease();
+        DisplayOwner replacing = new DisplayOwner(new DisplayVote(slowSuccess));
+        replacing.attach(first);
+        check(replacing.hold(first, 7), "vote before slow shutdown");
+        AtomicBoolean released = new AtomicBoolean(false);
+        Thread slowShutdown = new Thread(() -> released.set(replacing.release(first)));
+        slowShutdown.start();
+        Thread restart = new Thread(() -> {
+            replacing.detach(first);
+            replacing.attach(second);
+        });
+        try {
+            check(slowSuccess.entered.await(3, TimeUnit.SECONDS), "slow release entered transport");
+            restart.start();
+            restart.join(2_000);
+            check(!restart.isAlive() && slowShutdown.isAlive(), "restart never waits for slow release");
+            check(replacing.pending(), "replacement reports in-flight release uncertainty");
+        } finally {
+            slowSuccess.resumeRelease.countDown();
+            slowShutdown.join(3_000);
+            restart.join(3_000);
+        }
+        check(released.get() && !replacing.pending(), "late release success resolves replacement state");
+        check(replacing.hold(second, 4) && replacing.release(second),
+                "replacement can resume after late success");
+
+        SlowRelease slowFailure = new SlowRelease();
+        slowFailure.result = OplusRateBridge.RESULT_IPC_ERROR;
+        DisplayOwner retrying = new DisplayOwner(new DisplayVote(slowFailure));
+        retrying.attach(first);
+        check(retrying.hold(first, 7), "vote before failed slow shutdown");
+        AtomicBoolean failedRelease = new AtomicBoolean(false);
+        Thread failedShutdown = new Thread(() -> failedRelease.set(!retrying.release(first)));
+        failedShutdown.start();
+        try {
+            check(slowFailure.entered.await(3, TimeUnit.SECONDS), "failed release entered transport");
+            retrying.detach(first);
+            retrying.attach(second);
+        } finally {
+            slowFailure.resumeRelease.countDown();
+            failedShutdown.join(3_000);
+        }
+        check(failedRelease.get(), "slow release failure returned");
+        check(retrying.pending(), "failed late release remains owned by replacement");
+        check(!retrying.hold(second, 4), "failed late release prevents an overlapping vote");
+        slowFailure.result = OplusRateBridge.RESULT_OK;
+        check(retrying.release(second) && !retrying.pending(), "replacement retry clears slow failure");
         System.out.println("ALL " + passed + " DISPLAY OWNER TESTS PASSED!");
     }
 }

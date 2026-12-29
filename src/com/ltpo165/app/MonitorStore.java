@@ -144,7 +144,10 @@ final class MonitorStore extends SQLiteOpenHelper {
                         + " sum(cpu_ms), sum(peak_ms), sum(boosts), sum(vote_errors), sum(false_wakes),"
                         + " sum(power_probes), sum(frames), sum(late_frames), sum(frame_ns), sum(lost_reports),"
                         + " sum(battery_tenths_c*duration_ms)*0.1/sum(CASE WHEN battery_tenths_c IS NOT NULL THEN duration_ms END),"
-                        + " sum(brightness_raw*duration_ms)*1.0/sum(CASE WHEN brightness_raw IS NOT NULL THEN duration_ms END)"
+                        + " CASE WHEN min(CASE WHEN brightness_raw IS NOT NULL THEN coalesce(brightness_max,0) END)"
+                        + " = max(CASE WHEN brightness_raw IS NOT NULL THEN brightness_max END)"
+                        + " THEN sum(brightness_raw*duration_ms)*1.0/sum(CASE WHEN brightness_raw IS NOT NULL THEN duration_ms END) END,"
+                        + " max(CASE WHEN brightness_raw IS NOT NULL THEN brightness_max END)"
                         + " FROM intervals WHERE end_utc_ms >= ? AND interactive = ? AND peak_hz IN (-1,0,?)"
                         + filter.clause() + " GROUP BY peak_hz, quality";
                 String[] args = {Long.toString(System.currentTimeMillis() - days * DAY),
@@ -172,6 +175,7 @@ final class MonitorStore extends SQLiteOpenHelper {
                         t.lost = c.getLong(14);
                         t.temperature = c.isNull(15) ? Double.NaN : c.getDouble(15);
                         t.brightness = c.isNull(16) ? Double.NaN : c.getDouble(16);
+                        t.brightnessMax = c.getInt(17);
                     }
                 }
                 if (r.stock.frames + r.dynamic.frames > 0) {
@@ -207,7 +211,7 @@ final class MonitorStore extends SQLiteOpenHelper {
 
     void export(Uri uri, Consumer<Boolean> done) {
         IO.execute(() -> {
-            try (Cursor rows = open().rawQuery("SELECT * FROM intervals ORDER BY end_utc_ms", null);
+            try (Cursor rows = open().rawQuery("SELECT * FROM intervals ORDER BY end_utc_ms, rowid", null);
                  OutputStream out = app.getContentResolver().openOutputStream(uri, "wt")) {
                 if (out == null) throw new IOException("No output stream");
                 try (BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(out, StandardCharsets.UTF_8))) {

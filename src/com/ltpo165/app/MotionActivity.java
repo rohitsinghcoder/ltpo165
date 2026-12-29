@@ -9,11 +9,11 @@ import android.widget.TextView;
 
 public class MotionActivity extends Ui {
     private TextView state;
-    private long lastScroll;
+    private final MotionFrameWindow frameWindow = new MotionFrameWindow();
     private boolean measuring;
     private final android.view.Window.OnFrameMetricsAvailableListener metrics = (window, frame, dropped) -> {
-        if (android.os.Build.VERSION.SDK_INT < 31 || !measuring || lastScroll == 0
-                || android.os.SystemClock.uptimeMillis() - lastScroll > 125
+        if (android.os.Build.VERSION.SDK_INT < 31 || !measuring
+                || !frameWindow.contains(frame.getMetric(android.view.FrameMetrics.INTENDED_VSYNC_TIMESTAMP))
                 || frame.getMetric(android.view.FrameMetrics.FIRST_DRAW_FRAME) == 1) return;
         MonitorService.frame(frame.getMetric(android.view.FrameMetrics.TOTAL_DURATION),
                 frame.getMetric(android.view.FrameMetrics.DEADLINE), dropped);
@@ -33,11 +33,14 @@ public class MotionActivity extends Ui {
         track.setBackground(surface(palette.panel, 19));
         track.setClipToOutline(true);
         track.setHorizontalScrollBarEnabled(false);
-        track.setOnScrollChangeListener((v, x, y, oldX, oldY) -> {
-            if (measuring && x != oldX && oldX != 0) lastScroll = android.os.SystemClock.uptimeMillis();
-        });
         track.addView(new Scale(), android.view.ViewGroup.LayoutParams.WRAP_CONTENT, dp(220));
-        track.post(() -> track.scrollTo(dp(2400), 0));
+        track.post(() -> {
+            // Ignore only the initial positioning. A user can swipe away from x = 0.
+            track.scrollTo(dp(2400), 0);
+            track.setOnScrollChangeListener((v, x, y, oldX, oldY) -> {
+                if (measuring && x != oldX) frameWindow.scroll(System.nanoTime());
+            });
+        });
         body.addView(track, full());
         gap(body, 12);
         note(body, "This shows what the controller requests. ColorOS chooses the actual idle rate, which can stay above 1 Hz at low brightness.");
@@ -81,6 +84,7 @@ public class MotionActivity extends Ui {
 
     @Override protected void onResume() {
         super.onResume();
+        frameWindow.clear();
         if (android.os.Build.VERSION.SDK_INT >= 31 && MonitorService.recording()) {
             try {
                 getWindow().addOnFrameMetricsAvailableListener(metrics, new android.os.Handler(getMainLooper()));
@@ -96,7 +100,7 @@ public class MotionActivity extends Ui {
     @Override protected void onPause() {
         if (measuring) {
             measuring = false;
-            lastScroll = 0;
+            frameWindow.clear();
             getWindow().removeOnFrameMetricsAvailableListener(metrics);
             MonitorService.boundary();
         }

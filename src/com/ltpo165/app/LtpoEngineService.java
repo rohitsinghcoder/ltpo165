@@ -69,18 +69,15 @@ public class LtpoEngineService extends Service {
     private static final float GPU_FLING_COAST_THRESHOLD = 0.08f;
     private static final float GPU_EXTEND_THRESHOLD = 0.08f;
     private static final float GPU_WAKE_LOW_THRESHOLD = 0.03f;
-    private static final float GPU_WAKE_HIGH_THRESHOLD = 0.14f;
     private static final float GPU_PARKED_TRIGGER_THRESHOLD = 0.03f;
     private static final long INPUT_THROTTLE_SLACK_MS = 150L;
     private static final long MAX_FLING_COAST_MS = 2_000L;
     private static final long FLING_COAST_STEP_MS = 350L;
     private static final long APP_SWITCH_CAP_MS = 1_200L;
     private static final long MAX_GPU_EXTEND_MS = 12_000L;
-    private static final long POST_RELEASE_GPU_GRACE_MS = 180L;
     private static final long SPECULATIVE_VERIFY_DELAY_MS = 65L;
     private static final long FALSE_WAKE_COOLDOWN_MS = 1_200L;
     private static final long BRIGHTNESS_DEBOUNCE_MS = 200L;
-    private static final long THERMAL_CACHE_TTL_MS = 2_000L;
     private static final long HOLD_FAIL_COOLDOWN_MS = 1_500L;
 
     // Ultra-responsive polling fallback (primary wake is push-driven via DisplayManager EVENT_TYPE_DISPLAY_REFRESH_RATE)
@@ -94,7 +91,6 @@ public class LtpoEngineService extends Service {
     private static final long POLL_PARKED120_3_MS = 260L;  // >60s
     private static final long POLL_GAME_MS = 2_500L;
     private static final long POLL_VIDEO_MS = 2_000L;
-    private static final long POLL_THERMAL_MS = 2_500L;
     private static final long POLL_PILL_WATCH_MS = 250L;
 
     // UsageStats polling TTLs
@@ -111,7 +107,8 @@ public class LtpoEngineService extends Service {
         PARKED_LTPO,
         GAME_HOLD,
         SKIPPED_APP,
-        DIM_GUARD
+        DIM_GUARD,
+        THERMAL_GUARD
     }
 
     public interface StateListener {
@@ -239,11 +236,10 @@ public class LtpoEngineService extends Service {
     private volatile boolean destroyed = false;
     private boolean fgStarted = false;
     private volatile Config cfg;
-    private volatile int maxBrightness = 4095;
-    private volatile int currentBrightness = 2048;
-    private volatile int lowBrightCutoff = 803;
+    private BrightnessScale brightnessScale;
+    private volatile int currentBrightness = -1;
     private volatile boolean isLandscape = false;
-    private boolean brightnessObserverRegistered = false;
+    private volatile boolean brightnessObserverRegistered = false;
 
     // Engine state (mutated on engineThread; volatile for UI reads)
     private volatile boolean isHolding = false;
@@ -275,6 +271,7 @@ public class LtpoEngineService extends Service {
     private long idleSinceMs = 0L;
     private long lastReleaseMs = 0L;
     private boolean sawLowGpuWhileParked = false;
+    private final ParkedGpu standardGpu = new ParkedGpu();
     private long last60HzGpuMs = 0L;
     private long last60HzDumpMs = 0L;
     private long dump60HzBackoffMs = 300L;
@@ -290,8 +287,8 @@ public class LtpoEngineService extends Service {
     private long lastUsagePollMs = 0L;
     private boolean lastUsageAllowed = false;
     private long lastUsageCheckMs = -APP_OPS_CACHE_TTL_MS;
-    private int cachedThermalStatus = 0;
-    private long lastThermalCheckMs = -THERMAL_CACHE_TTL_MS;
+    private volatile ThermalGuard thermal;
+    private PowerManager.OnThermalStatusChangedListener thermalListener;
 
     // Pre-allocated runnables (zero lambda allocations on hot path)
     private final Runnable updatePillRunnable = this::updatePillUi;
@@ -312,9 +309,11 @@ public class LtpoEngineService extends Service {
             // A broadcast can queue a tick while the preceding one is in an IPC.
             // Coalesce duplicate callbacks before scheduling the next deadline.
             engineHandler.removeCallbacks(this);
-            long nextDelay = engineTick();
-            if (nextDelay > 0 && !destroyed && screenOn && !powerSaveMode && cfg.enabled && engineHandler != null) {
-                engineHandler.postDelayed(this, nextDelay);
+            long nextDelay = limitPolling(engineTick());
+            long scheduledDelay = GuardSchedule.nextDelay(
+                    nextDelay, destroyed, screenOn, powerSaveMode, cfg.enabled);
+            if (scheduledDelay > 0 && engineHandler != null) {
+                engineHandler.postDelayed(this, scheduledDelay);
             }
         }
     };
@@ -322,7 +321,9 @@ public class LtpoEngineService extends Service {
     private final Runnable brightnessChangedRunnable = () -> {
         if (destroyed || !screenOn || !cfg.lowBrightGuard || !cfg.enabled) return;
         boolean wasBlocked = isBlockedByLowBrightness();
+        int before = currentBrightness;
         refreshBrightnessCache();
+        if (currentBrightness != before) notifyListeners();
         boolean nowBlocked = isBlockedByLowBrightness();
         if (wasBlocked != nowBlocked
                 || (!nowBlocked && currentState == State.DIM_GUARD)
@@ -347,6 +348,10 @@ public class LtpoEngineService extends Service {
                 notifyListeners();
                 if (!cfg.enabled) {
                     mainHandler.post(stopIfDisabledRunnable);
+                } else if (!display.pending() && screenOn && !powerSaveMode) {
+                    // The retry is the wake source while the original vote is unresolved.
+                    engineHandler.removeCallbacks(loopRunnable);
+                    engineHandler.post(loopRunnable);
                 }
             }
         }
@@ -367,7 +372,8 @@ public class LtpoEngineService extends Service {
                     || destroyed || !screenOn || powerSaveMode || !cfg.enabled) {
                 return;
             }
-            if (isHolding || currentState == State.SKIPPED_APP || currentState == State.DIM_GUARD) {
+            if (display.pending() || isHolding || currentState == State.SKIPPED_APP || currentState == State.DIM_GUARD
+                    || currentState == State.THERMAL_GUARD) {
                 return;
             }
             if (isKeyguardLocked()) return;
@@ -388,6 +394,8 @@ public class LtpoEngineService extends Service {
             String action = intent.getAction();
             if (Intent.ACTION_SCREEN_OFF.equals(action)) {
                 screenOn = false;
+                syncBrightnessObserver();
+                syncThermalObserver();
                 mainHandler.post(detachPillRunnable);
                 if (engineHandler != null) {
                     engineHandler.removeCallbacks(loopRunnable);
@@ -403,6 +411,8 @@ public class LtpoEngineService extends Service {
                 }
             } else if (Intent.ACTION_SCREEN_ON.equals(action) || Intent.ACTION_USER_PRESENT.equals(action)) {
                 screenOn = true;
+                syncBrightnessObserver();
+                syncThermalObserver();
                 final boolean isUnlock = Intent.ACTION_USER_PRESENT.equals(action);
                 if (engineHandler != null && cfg.enabled) {
                     engineHandler.removeCallbacks(loopRunnable);
@@ -421,7 +431,7 @@ public class LtpoEngineService extends Service {
                             releaseHold(State.PARKED_LTPO, "keyguard");
                             return;
                         }
-                        refreshBrightnessCache();
+                        if (cfg.lowBrightGuard) refreshBrightnessCache();
                         lastUsageCheckMs = -APP_OPS_CACHE_TTL_MS;
                         evaluateForegroundAndMaybeBoost(isUnlock ? "unlock" : "screen-wake", true);
                     });
@@ -437,6 +447,8 @@ public class LtpoEngineService extends Service {
                         if (ps) {
                             releaseHold(State.PARKED_LTPO, "battery-saver");
                         } else if (screenOn && !isKeyguardLocked()) {
+                            // The screen may have woken in Battery Saver without a brightness event.
+                            if (cfg.lowBrightGuard) refreshBrightnessCache();
                             evaluateForegroundAndMaybeBoost("power-save-off", false);
                         }
                     });
@@ -475,11 +487,10 @@ public class LtpoEngineService extends Service {
             }
         };
 
-        initMaxBrightness();
+        brightnessScale = BrightnessScale.forDevice(getResources());
         cfg = new Config(this);
-        recomputeCutoff();
-        refreshBrightnessCache();
         syncBrightnessObserver();
+        if (cfg.lowBrightGuard) refreshBrightnessCache();
 
         fgStarted = startAsForeground();
         if (!fgStarted) {
@@ -538,6 +549,7 @@ public class LtpoEngineService extends Service {
         destroyed = true;
         display.detach(session);
         sInstance = null;
+        syncThermalObserver();
         unregisterDisplayRefreshListener();
         try { appOpsManager.stopWatchingMode(usageListener); } catch (RuntimeException ignored) {}
         unregisterBrightnessObserver();
@@ -603,7 +615,8 @@ public class LtpoEngineService extends Service {
     @Override
     protected void dump(FileDescriptor fd, PrintWriter pw, String[] args) {
         Config c = cfg;
-        pw.println("LTPO 165 Engine v2.5.1");
+        ThermalGuard guard = thermal;
+        pw.println("LTPO 165 Engine v2.5.2");
         pw.println("  state=" + currentState + " holding=" + isHolding + " pendingRelease=" + display.pending()
                 + " heldRateId=" + heldRateId + " voteMode=" + display.describe()
                 + " displayListener=" + displayListenerRegistered + " pushEvents=" + displayRefreshEvents);
@@ -612,12 +625,13 @@ public class LtpoEngineService extends Service {
                 + " showPill=" + (c != null && c.showPill));
         pw.println("  screenOn=" + screenOn + " locked=" + isKeyguardLocked()
                 + " powerSave=" + powerSaveMode + " landscape=" + isLandscape
-                + " thermal=" + cachedThermalStatus);
+                + " thermal=" + (guard == null ? "inactive" : guard.status()));
         pw.println("  pkg=" + currentPkg + " eligible=" + pkgIsEligible
                 + " game=" + pkgIsGame + " payment=" + pkgIsPayment
                 + " activePayComps=" + foreground.payments.activeCount());
-        pw.println("  brightness=" + currentBrightness + "/" + maxBrightness
-                + " cutoff=" + lowBrightCutoff + " lowBrightGuard=" + (c != null && c.lowBrightGuard));
+        pw.println("  brightness=" + currentBrightness + "/" + brightnessScale.maximum()
+                + " cutoff=" + BrightnessScale.cutoff(brightnessScale.maximum(), c.lowBrightThreshold)
+                + " lowBrightGuard=" + c.lowBrightGuard + " observing=" + brightnessObserverRegistered);
         pw.println("  switches=" + switchCount + " interactions=" + interactionCount
                 + " lastTrigger=" + lastTrigger);
         pw.println("  bridges: power=" + PowerActivityProbe.getHealthSummary(this)
@@ -662,8 +676,8 @@ public class LtpoEngineService extends Service {
         final Config next = new Config(this);
         cfg = next;
         MonitorService.boundary();
-        recomputeCutoff();
         syncBrightnessObserver();
+        syncThermalObserver();
 
         if (next.enabled) {
             mainHandler.removeCallbacks(stopIfDisabledRunnable);
@@ -724,6 +738,10 @@ public class LtpoEngineService extends Service {
         recomputePkgFlags();
         syncDesiredPill(c);
 
+        if (display.pending()) {
+            scheduleLoop(GuardSchedule.watchDelay(c.showPill, POLL_PILL_WATCH_MS));
+            return;
+        }
         if (pkgIsPayment) {
             skippedSinceMs = SystemClock.uptimeMillis();
             releaseHold(State.SKIPPED_APP, "payment-safe");
@@ -738,12 +756,13 @@ public class LtpoEngineService extends Service {
         }
         if (isBlockedByLowBrightness()) {
             releaseHold(State.DIM_GUARD, "dim-guard");
-            scheduleLoop(c.showPill ? POLL_PILL_WATCH_MS : 0L);
+            scheduleLoop(GuardSchedule.watchDelay(c.showPill, POLL_PILL_WATCH_MS));
             return;
         }
-        if (isThermallyThrottled(SystemClock.uptimeMillis())) {
-            releaseHold(State.PARKED_LTPO, "thermal-guard");
-            scheduleLoop(POLL_THERMAL_MS);
+        ThermalGuard guard = thermal;
+        if (guard != null && guard.check(SystemClock.uptimeMillis())) {
+            releaseHold(State.THERMAL_GUARD, "thermal-guard");
+            scheduleLoop(guard.delayWhileBlocked(c.showPill, POLL_PILL_WATCH_MS));
             return;
         }
         if (c.neverParkGames && pkgIsGame) {
@@ -756,12 +775,16 @@ public class LtpoEngineService extends Service {
             scheduleLoop(c.showPill ? POLL_PILL_WATCH_MS : POLL_VIDEO_MS);
             return;
         }
-        long actTs = -1L;
+        long probeStart = SystemClock.uptimeMillis();
         if (PowerActivityProbe.isWorking(this)) {
-            actTs = PowerActivityProbe.readLastUserActivityUptimeMs(this);
+            long actTs = PowerActivityProbe.readLastUserActivityUptimeMs(this);
             if (actTs > 0) lastSeenUserActivityMs = actTs;
         }
         if (allowBoost) {
+            if (!recheckAfterProbe(c, probeStart, false)) {
+                scheduleLoop(afterRejectedWake(c));
+                return;
+            }
             boostNow(reason, 0L, c.idleMs);
             scheduleLoop(computeBoostSleepMs(SystemClock.uptimeMillis(), PowerActivityProbe.isWorking(this)));
         } else {
@@ -777,45 +800,43 @@ public class LtpoEngineService extends Service {
         }
     }
 
-    private void initMaxBrightness() {
-        int max = 4095;
-        try {
-            int resId = getResources().getIdentifier("config_screenBrightnessSettingMaximum", "integer", "android");
-            if (resId != 0) {
-                int v = getResources().getInteger(resId);
-                if (v > 0) max = v;
-            }
-        } catch (Throwable ignored) {}
-        maxBrightness = max;
-    }
-
-    private void recomputeCutoff() {
-        Config c = cfg;
-        int thresh = (c != null) ? c.lowBrightThreshold : 50;
-        lowBrightCutoff = Math.round(maxBrightness * (thresh / 255f));
-    }
-
     private void refreshBrightnessCache() {
+        int value;
         try {
-            int b = Settings.System.getInt(
-                    getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, maxBrightness / 2);
-            currentBrightness = b;
-            if (b > maxBrightness) {
-                maxBrightness = (b <= 4095) ? 4095 : (b <= 8191 ? 8191 : b);
-                recomputeCutoff();
-            }
-        } catch (Throwable ignored) {}
+            value = Settings.System.getInt(getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, -1);
+        } catch (RuntimeException ignored) { value = -1; }
+        brightnessScale.observe(value);
+        currentBrightness = value;
+    }
+
+    // Main thread, called on UI resume. A failed observer must not introduce a polling timer.
+    void retryBrightnessObserver() {
+        if (destroyed || !screenOn || !cfg.enabled || !cfg.lowBrightGuard) return;
+        if (brightnessObserverRegistered && currentBrightness >= 0) return;
+        syncBrightnessObserver();
+        engineHandler.removeCallbacks(brightnessChangedRunnable);
+        engineHandler.post(brightnessChangedRunnable);
+    }
+
+    String brightnessSummary() {
+        if (!cfg.lowBrightGuard) return "Low light guard  ·  Off";
+        int max = brightnessScale.maximum();
+        String value = currentBrightness < 0 ? "Unavailable" : currentBrightness + "/" + max;
+        return "Brightness  ·  " + value + "  ·  Cutoff " + BrightnessScale.cutoff(max, cfg.lowBrightThreshold)
+                + (brightnessObserverRegistered ? "" : "\nBrightness updates unavailable. Unlock to retry.");
     }
 
     private void syncBrightnessObserver() {
-        boolean want = cfg.enabled && cfg.lowBrightGuard;
+        boolean want = screenOn && cfg.enabled && cfg.lowBrightGuard;
         if (want && !brightnessObserverRegistered) {
             try {
                 getContentResolver().registerContentObserver(
                         Settings.System.getUriFor(Settings.System.SCREEN_BRIGHTNESS),
                         false, brightnessObserver);
                 brightnessObserverRegistered = true;
-            } catch (Throwable ignored) {}
+            } catch (RuntimeException e) {
+                Log.w(TAG, "Brightness updates unavailable. Will retry on resume or unlock.", e);
+            }
         } else if (!want && brightnessObserverRegistered) {
             unregisterBrightnessObserver();
         }
@@ -848,12 +869,20 @@ public class LtpoEngineService extends Service {
         try { displayManager.unregisterDisplayListener(displayRefreshListener); } catch (Throwable ignored) {}
     }
 
+    private final GuardSchedule.Queue loopQueue = new GuardSchedule.Queue() {
+        public void cancel() { engineHandler.removeCallbacks(loopRunnable); }
+        public void post(long delayMs) { engineHandler.postDelayed(loopRunnable, delayMs); }
+    };
+
+    private long limitPolling(long requestedMs) {
+        // A failed release or a dim skipped app can otherwise keep a normal timer alive.
+        boolean blocked = display.pending() || (!isHolding && isBlockedByLowBrightness());
+        return GuardSchedule.limit(requestedMs, blocked, cfg.showPill, POLL_PILL_WATCH_MS);
+    }
+
     private void scheduleLoop(long delayMs) {
-        if (engineHandler == null || destroyed || !screenOn || powerSaveMode || !cfg.enabled) return;
-        engineHandler.removeCallbacks(loopRunnable);
-        if (delayMs > 0) {
-            engineHandler.postDelayed(loopRunnable, delayMs);
-        }
+        if (engineHandler == null) return;
+        GuardSchedule.replace(loopQueue, limitPolling(delayMs), destroyed, screenOn, powerSaveMode, cfg.enabled);
     }
 
     /**
@@ -878,12 +907,15 @@ public class LtpoEngineService extends Service {
         long usageTtl = computeUsageTtlMs(c, nowMs);
         boolean appChanged = refreshForegroundAppIfPermitted(false, false, usageTtl);
         if (appChanged) {
+            standardGpu.reset(false);
             recomputePkgFlags();
             dump60HzBackoffMs = 350L;
             parked120GpuDumpBackoffMs = 200L;
             skippedSinceMs = 0L;
         }
         syncDesiredPill(c);
+
+        if (display.pending()) return GuardSchedule.watchDelay(c.showPill, POLL_PILL_WATCH_MS);
 
         // Payment / Banking safety: detach pill and yield immediately.
         if (pkgIsPayment) {
@@ -914,7 +946,7 @@ public class LtpoEngineService extends Service {
                 releaseHold(State.DIM_GUARD, "dim-guard");
             }
             // Zero wakeups when pill is OFF; fast banking watch when pill is ON.
-            return c.showPill ? POLL_PILL_WATCH_MS : 0L;
+            return GuardSchedule.watchDelay(c.showPill, POLL_PILL_WATCH_MS);
         } else if (currentState == State.DIM_GUARD) {
             currentState = State.PARKED_LTPO;
             resetIdleTracking();
@@ -923,9 +955,16 @@ public class LtpoEngineService extends Service {
             notifyListeners();
         }
 
-        if (isThermallyThrottled(nowMs)) {
-            if (isHolding) releaseHold(State.PARKED_LTPO, "thermal-guard");
-            return c.showPill ? POLL_PILL_WATCH_MS : POLL_THERMAL_MS;
+        ThermalGuard guard = thermal;
+        if (guard != null && guard.check(nowMs)) {
+            if (isHolding || currentState != State.THERMAL_GUARD)
+                releaseHold(State.THERMAL_GUARD, "thermal-guard");
+            return guard.delayWhileBlocked(c.showPill, POLL_PILL_WATCH_MS);
+        } else if (currentState == State.THERMAL_GUARD) {
+            currentState = State.PARKED_LTPO;
+            resetIdleTracking();
+            postUpdatePillIfVisible();
+            notifyListeners();
         }
 
         if (c.neverParkGames && pkgIsGame) {
@@ -961,15 +1000,19 @@ public class LtpoEngineService extends Service {
 
             // Deferred verification of zero-wait speculative boost (~65 ms after instant 165 Hz ramp):
             // Confirms real touch & foreground safety without adding ANY latency to frame 1.
+            boolean verificationMiss = false;
             if (pendingSpeculativeVerify && nowMs >= speculativeVerifyAtMs) {
                 pendingSpeculativeVerify = false;
                 if (!checkAppEligibleBeforeWake()) {
-                    return 1_000L;
+                    return afterRejectedWake(c);
                 }
                 if (precision) {
                     long actTs = PowerActivityProbe.readLastUserActivityUptimeMs(this);
+                    if (!recheckAfterProbe(c, nowMs, false)) return afterRejectedWake(c);
+                    nowMs = SystemClock.uptimeMillis();
+                    verificationMiss = actTs <= 0;
                     lastParked120DumpMs = nowMs;
-                    if (actTs > lastSeenUserActivityMs) {
+                    if (freshInput(c, actTs)) {
                         lastSeenUserActivityMs = actTs;
                         dumpMissStreak = 0;
                         interactionCount++;
@@ -990,7 +1033,13 @@ public class LtpoEngineService extends Service {
 
             if (precision) {
                 if (nowMs >= boostDeadlineMs) {
-                    long actTs = PowerActivityProbe.readLastUserActivityUptimeMs(this);
+                    // A timed-out verification may itself have crossed this deadline.
+                    long actTs = -1L;
+                    if (!verificationMiss) {
+                        actTs = PowerActivityProbe.readLastUserActivityUptimeMs(this);
+                        if (!recheckAfterProbe(c, nowMs, false)) return afterRejectedWake(c);
+                        nowMs = SystemClock.uptimeMillis();
+                    }
                     if (actTs > 0) {
                         dumpMissStreak = 0;
                         if (actTs > lastSeenUserActivityMs) {
@@ -1058,6 +1107,10 @@ public class LtpoEngineService extends Service {
 
         boolean vrrOk = OplusVrrBridge.readSnapshot(vrrSnap);
         float renderHz = vrrOk ? vrrSnap.renderHz : -1f;
+        // A service outage can span a full cooldown. Recovery is not a touch edge.
+        if (!vrrOk) sawTouchIdle = false;
+        if (renderHz < TOUCH_WAKE_MIN_HZ || precision) standardGpu.reset(false);
+        if (!precision || renderHz < TOUCH_WAKE_MIN_HZ || appChanged) sawLowGpuWhileParked = false;
 
         if (renderHz >= TOUCH_WAKE_MIN_HZ && !currentPkg.isEmpty()) {
             if (seenHighHzPkgs.size() >= 64) seenHighHzPkgs.clear();
@@ -1076,15 +1129,15 @@ public class LtpoEngineService extends Service {
                 if (gpu >= GPU_PARKED_TRIGGER_THRESHOLD && (nowMs - last60HzDumpMs) >= dump60HzBackoffMs) {
                     last60HzDumpMs = nowMs;
                     long actTs = PowerActivityProbe.readLastUserActivityUptimeMs(this);
-                    if (actTs > lastSeenUserActivityMs) {
+                    if (freshInput(c, actTs)) {
                         lastSeenUserActivityMs = actTs;
                         dump60HzBackoffMs = 300L;
-                        if (checkAppEligibleBeforeWake()) {
+                        if (recheckAfterProbe(c, nowMs, true)) {
                             interactionCount++;
                             boostNow("input-60", actTs, c.idleMs);
-                            return computeBoostSleepMs(nowMs, true);
+                            return computeBoostSleepMs(SystemClock.uptimeMillis(), true);
                         }
-                        return 1_000L;
+                        return afterRejectedWake(c);
                     }
                     // Non-touch 60fps animation/video: back off dump probes exponentially
                     dump60HzBackoffMs = Math.min(4_500L, dump60HzBackoffMs * 2L);
@@ -1101,7 +1154,7 @@ public class LtpoEngineService extends Service {
             if (nowMs >= falseWakeCooldownUntilMs) {
                 // Refresh app eligibility before the vote. Input verification can follow later.
                 if (lastUsageAllowed && !checkAppEligibleBeforeWake()) {
-                    return 1_000L;
+                    return afterRejectedWake(c);
                 }
                 boostNowSpeculative("vrr-touch", nowMs, c.idleMs);
                 return SPECULATIVE_VERIFY_DELAY_MS;
@@ -1110,12 +1163,12 @@ public class LtpoEngineService extends Service {
             if (precision) {
                 long actTs = PowerActivityProbe.readLastUserActivityUptimeMs(this);
                 lastParked120DumpMs = nowMs;
-                if (actTs > lastSeenUserActivityMs) {
+                if (freshInput(c, actTs)) {
                     lastSeenUserActivityMs = actTs;
-                    if (!checkAppEligibleBeforeWake()) return 1_000L;
+                    if (!recheckAfterProbe(c, nowMs, true)) return afterRejectedWake(c);
                     interactionCount++;
                     boostNow("vrr-touch", actTs, c.idleMs);
-                    return computeBoostSleepMs(nowMs, true);
+                    return computeBoostSleepMs(SystemClock.uptimeMillis(), true);
                 }
             }
             return parked120Delay(staticDurationMs);
@@ -1124,18 +1177,20 @@ public class LtpoEngineService extends Service {
         // Case 3: Parked while renderHz > 65 Hz (0-3.5 s post-release before TouchIdle, or dim screen)
         if (precision) {
             float gpu = OplusOifaceBridge.readGpuLoad();
-            if (gpu >= 0f && gpu < GPU_WAKE_LOW_THRESHOLD) {
+            if (!(gpu >= 0f && gpu <= 1f) || renderHz < TOUCH_WAKE_MIN_HZ) {
+                sawLowGpuWhileParked = false;
+            } else if (gpu < GPU_WAKE_LOW_THRESHOLD) {
                 sawLowGpuWhileParked = true;
                 parked120GpuDumpBackoffMs = 200L;
             } else if (sawLowGpuWhileParked
                     && gpu >= GPU_PARKED_TRIGGER_THRESHOLD
-                    && (nowMs - lastReleaseMs) >= POST_RELEASE_GPU_GRACE_MS
+                    && (nowMs - lastReleaseMs) >= ParkedGpu.GRACE_MS
                     && nowMs >= falseWakeCooldownUntilMs) {
                 // Instant re-touch during the 0-3.5s post-release window: GPU rose from idle ->
                 // boost speculatively immediately (0 ms power.dump wait!), verified 65 ms later!
                 sawLowGpuWhileParked = false;
                 if (lastUsageAllowed && !checkAppEligibleBeforeWake()) {
-                    return 1_000L;
+                    return afterRejectedWake(c);
                 }
                 boostNowSpeculative("gpu-touch", nowMs, c.idleMs);
                 return SPECULATIVE_VERIFY_DELAY_MS;
@@ -1147,13 +1202,13 @@ public class LtpoEngineService extends Service {
             if (gpuTriggered || heartbeatDue || (gpu < 0f && sinceDump >= 350L)) {
                 lastParked120DumpMs = nowMs;
                 long actTs = PowerActivityProbe.readLastUserActivityUptimeMs(this);
-                if (actTs > lastSeenUserActivityMs) {
+                if (freshInput(c, actTs)) {
                     lastSeenUserActivityMs = actTs;
                     parked120GpuDumpBackoffMs = 200L;
-                    if (!checkAppEligibleBeforeWake()) return 1_000L;
+                    if (!recheckAfterProbe(c, nowMs, true)) return afterRejectedWake(c);
                     interactionCount++;
                     boostNow("input", actTs, c.idleMs);
-                    return computeBoostSleepMs(nowMs, true);
+                    return computeBoostSleepMs(SystemClock.uptimeMillis(), true);
                 }
                 if (gpuTriggered) {
                     parked120GpuDumpBackoffMs = Math.min(4_000L, parked120GpuDumpBackoffMs * 2L);
@@ -1163,22 +1218,48 @@ public class LtpoEngineService extends Service {
         }
 
         // Zero-ADB VRR fallback while parked at 120 Hz: instant re-scroll via GPU rising edge
-        if (renderHz >= TOUCH_WAKE_MIN_HZ && (nowMs - lastReleaseMs) >= POST_RELEASE_GPU_GRACE_MS) {
-            float gpu = OplusOifaceBridge.readGpuLoad();
-            if (gpu >= 0f && gpu < GPU_WAKE_LOW_THRESHOLD) {
-                sawLowGpuWhileParked = true;
-            } else if (sawLowGpuWhileParked && gpu >= GPU_WAKE_HIGH_THRESHOLD) {
-                sawLowGpuWhileParked = false;
-                if (!checkAppEligibleBeforeWake()) return 1_000L;
-                interactionCount++;
-                boostNow("gpu-motion", 0L, c.idleMs);
-                return computeBoostSleepMs(nowMs, false);
-            }
+        long sinceRelease = nowMs - lastReleaseMs;
+        if (renderHz >= TOUCH_WAKE_MIN_HZ && standardGpu.shouldRead(sinceRelease)
+                && standardGpu.risingEdge(sinceRelease, OplusOifaceBridge.readGpuLoad())) {
+            if (!checkAppEligibleBeforeWake()) return afterRejectedWake(c);
+            interactionCount++;
+            boostNow("gpu-motion", 0L, c.idleMs);
+            return computeBoostSleepMs(nowMs, false);
         }
         return parked120Delay(staticDurationMs);
     }
 
-    /** Fast incremental foreground check right before waking so Camera/Bank/Excluded apps never flash 165 Hz. */
+    // A missed baseline can make a previous session's input look new on recovery.
+    // Never apply the minimum boost duration to a touch whose idle deadline passed.
+    private boolean freshInput(Config c, long timestampMs) {
+        return timestampMs > lastSeenUserActivityMs
+                && SystemClock.uptimeMillis() - timestampMs < c.idleMs + INPUT_THROTTLE_SLACK_MS;
+    }
+
+    // A slow power read can outlive the last foreground and brightness observations.
+    private boolean recheckAfterProbe(Config c, long startedMs, boolean waking) {
+        if (destroyed || cfg != c || !screenOn || powerSaveMode || !c.enabled) return false;
+        boolean slow = SystemClock.uptimeMillis() - startedMs >= USAGE_TTL_LAUNCH_MS;
+        if (slow && c.lowBrightGuard) refreshBrightnessCache();
+        if ((slow || waking) && !checkAppEligibleBeforeWake()) return false;
+        ThermalGuard guard = thermal;
+        if (guard != null && guard.blocked()) {
+            releaseHold(State.THERMAL_GUARD, "thermal-guard");
+            return false;
+        }
+        return true;
+    }
+
+    private long afterRejectedWake(Config c) {
+        if (destroyed || cfg != c || !screenOn || powerSaveMode || !c.enabled) return 0L;
+        if (isKeyguardLocked()) return 0L;
+        ThermalGuard guard = thermal;
+        if (guard != null && guard.blocked()) return guard.delayWhileBlocked(c.showPill, POLL_PILL_WATCH_MS);
+        if (c.showPill) return POLL_PILL_WATCH_MS;
+        return currentState == State.DIM_GUARD ? 0L : 1_000L;
+    }
+
+    /** Refresh foreground eligibility immediately before requesting a display vote. */
     private boolean checkAppEligibleBeforeWake() {
         if (isKeyguardLocked()) {
             resetForeground();
@@ -1295,6 +1376,7 @@ public class LtpoEngineService extends Service {
     }
 
     private void resetIdleTracking() {
+        standardGpu.reset(false);
         sawTouchIdle = false;
         pendingSpeculativeVerify = false;
         speculativeVerifyAtMs = 0L;
@@ -1307,6 +1389,7 @@ public class LtpoEngineService extends Service {
 
     private void boostNowSpeculative(String reason, long nowMs, long durationMs) {
         if (destroyed || !screenOn || powerSaveMode || !cfg.enabled) return;
+        standardGpu.reset(false);
         sawTouchIdle = false;
         idleSinceMs = 0L;
         sawLowGpuWhileParked = false;
@@ -1321,6 +1404,7 @@ public class LtpoEngineService extends Service {
 
     private void boostNow(String reason, long actTs, long durationMs) {
         if (destroyed || !screenOn || powerSaveMode || !cfg.enabled) return;
+        standardGpu.reset(false);
         long nowMs = SystemClock.uptimeMillis();
         sawTouchIdle = false;
         pendingSpeculativeVerify = false;
@@ -1344,6 +1428,9 @@ public class LtpoEngineService extends Service {
         boolean changed;
         synchronized (rateLock) {
             if (destroyed || !cfg.enabled || !screenOn || powerSaveMode || isKeyguardLocked()) return;
+            // A thermal callback may have arrived during a slow input probe.
+            ThermalGuard guard = thermal;
+            if (guard != null && guard.blocked()) return;
             if (SystemClock.uptimeMillis() < holdFailCooldownUntilMs) return;
             if (display.pending()) return;
             boolean rateChanged = !isHolding || heldRateId != rateId;
@@ -1409,6 +1496,7 @@ public class LtpoEngineService extends Service {
             long now = SystemClock.uptimeMillis();
             idleSinceMs = now;
             lastReleaseMs = now;
+            standardGpu.reset(wasHolding && "idle-timeout".equals(reason));
             if (wasHolding || (display.pending() && releaseRetryCount == 0)) {
                 attemptReleaseTokenLocked();
                 switchCount++;
@@ -1535,17 +1623,34 @@ public class LtpoEngineService extends Service {
         }
     }
 
-    private boolean isThermallyThrottled(long nowMs) {
-        if (Build.VERSION.SDK_INT < 29 || powerManager == null) return false;
-        if ((nowMs - lastThermalCheckMs) >= THERMAL_CACHE_TTL_MS) {
-            lastThermalCheckMs = nowMs;
-            try {
-                cachedThermalStatus = powerManager.getCurrentThermalStatus();
-            } catch (Throwable ignored) {
-                cachedThermalStatus = 0;
+    // Main thread. A callback queued before screen-off must not change a new session.
+    private void syncThermalObserver() {
+        if (powerManager == null) return;
+        if (destroyed || !screenOn || !cfg.enabled) {
+            thermal = null;
+            if (thermalListener != null) {
+                try { powerManager.removeThermalStatusListener(thermalListener); }
+                catch (RuntimeException ignored) {}
+                thermalListener = null;
             }
+            return;
         }
-        return cachedThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE;
+        if (thermal != null) return;
+        ThermalGuard guard = new ThermalGuard(powerManager::getCurrentThermalStatus);
+        thermal = guard;
+        thermalListener = value -> {
+            if (thermal != guard || !guard.report(value) || powerSaveMode || currentState == State.DIM_GUARD) return;
+            // A running tick can reschedule loopRunnable. Keep this reevaluation separate.
+            engineHandler.postAtFrontOfQueue(() -> {
+                if (thermal == guard && !destroyed && screenOn && cfg.enabled && !powerSaveMode)
+                    loopRunnable.run();
+            });
+        };
+        try { powerManager.addThermalStatusListener(getMainExecutor(), thermalListener); }
+        catch (RuntimeException e) {
+            thermalListener = null;
+            Log.w(TAG, "Thermal notifications unavailable. Using cached checks.", e);
+        }
     }
 
     private boolean isFullscreenVideoPlaying() {
@@ -1558,7 +1663,9 @@ public class LtpoEngineService extends Service {
     }
 
     private boolean isBlockedByLowBrightness() {
-        return cfg.lowBrightGuard && currentBrightness < lowBrightCutoff;
+        Config c = cfg;
+        return c.lowBrightGuard && BrightnessScale.dim(currentBrightness,
+                brightnessScale.maximum(), c.lowBrightThreshold) != 0;
     }
 
     private boolean isGamePackage(String pkg) {
@@ -1725,6 +1832,7 @@ public class LtpoEngineService extends Service {
             case PARKED_LTPO: text = "LTPO"; break;
             case SKIPPED_APP: text = "STOCK"; break;
             case DIM_GUARD: text = "DIM"; break;
+            case THERMAL_GUARD: text = "HEAT"; break;
             default: text = "OFF";
         }
         if (display.pending()) text = "RETRY";

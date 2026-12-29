@@ -39,7 +39,7 @@ public final class MonitorService extends Service {
     private final Runnable checkpoint = () -> sample(null);
     private Reading last;
     private boolean registered;
-    private int brightnessMax = 4095;
+    private BrightnessScale brightnessScale;
     private long appVersion;
     private int surface = EVERYDAY;
 
@@ -201,10 +201,9 @@ public final class MonitorService extends Service {
             if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, f, RECEIVER_NOT_EXPORTED);
             else registerReceiver(receiver, f);
             registered = true;
+            brightnessScale = BrightnessScale.forDevice(getResources());
             try {
                 appVersion = getPackageManager().getPackageInfo(getPackageName(), 0).getLongVersionCode();
-                int id = getResources().getIdentifier("config_screenBrightnessSettingMaximum", "integer", "android");
-                if (id != 0 && getResources().getInteger(id) > 0) brightnessMax = getResources().getInteger(id);
             } catch (android.content.pm.PackageManager.NameNotFoundException | RuntimeException ignored) {}
             live = this;
             LtpoEngineService engine = LtpoEngineService.getInstance();
@@ -238,11 +237,8 @@ public final class MonitorService extends Service {
         catch (RuntimeException e) { r.thermal = -1; }
         try { r.brightness = Settings.System.getInt(getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, -1); }
         catch (RuntimeException e) { r.brightness = -1; }
-        if (r.brightness > brightnessMax) brightnessMax = r.brightness <= 4095 ? 4095 :
-                r.brightness <= 8191 ? 8191 : r.brightness;
-        r.brightnessMax = brightnessMax;
-        if (r.brightness >= 0) r.dim = r.brightness < Math.round(brightnessMax *
-                (Prefs.getLowBrightThreshold(this) / 255f)) ? 1 : 0;
+        r.brightnessMax = brightnessScale.observe(r.brightness);
+        r.dim = BrightnessScale.dim(r.brightness, r.brightnessMax, Prefs.getLowBrightThreshold(this));
         try {
             r.autoBrightness = Settings.System.getInt(getContentResolver(),
                     Settings.System.SCREEN_BRIGHTNESS_MODE, -1);

@@ -197,7 +197,7 @@ The recorder runs as an independent service (`MonitorService`) inside the same A
 - All aggregates stay in a private local SQLite database (`monitor.db`, 90-day rolling expiration) with **no package names, screen contents, or network uploads**. Export via the Android file picker (`LTPO165-history.csv`), or clear history to stop recording while keeping prior exports intact.
 
 > [!IMPORTANT]
-> **v2.5.1 note:** Version 2.5.1 corrects the **Dim** and **Higher** filters for both existing and new readings — recheck comparisons made with those filters in v2.5.0. Still display tests now report success only after the reading is written to SQLite.
+> **v2.5.2 & v2.5.1 notes:** Version 2.5.2 displays the average brightness setting alongside its scale maximum (hiding incompatible/unknown brightness averages while preserving valid battery measurements) and attributes **Motion test** frames by intended display time. Version 2.5.1 corrects the **Dim** and **Higher** filters for both existing and new readings — recheck comparisons made with those filters in v2.5.0. Still display tests now report success only after the reading is written to SQLite.
 
 Read [docs/evaluation.md](docs/evaluation.md) for full methodology, CSV column definitions, and interpretation caveats before drawing battery conclusions.
 
