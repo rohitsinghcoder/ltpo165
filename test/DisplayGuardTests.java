@@ -76,6 +76,20 @@ public final class DisplayGuardTests {
         check(guard.delayWhileBlocked(true, 250) == 250, "listener preserves payment watch");
         check(!guard.report(-1) && guard.check(10_000) && calls[0] == 2, "no more polls after callback");
         check(guard.report(2) && !guard.check(15_000) && calls[0] == 2, "recovery without IPC");
+
+        // GCam / pro camera skip-camera guard integration with Prefs.eligible
+        java.util.Set<String> empty = java.util.Set.of();
+        check(!Prefs.eligible("com.google.android.GoogleCamera", "com.ltpo165.app", false, true, true, empty, empty),
+                "skipCamera blocks GCam");
+        check(Prefs.eligible("com.google.android.GoogleCamera", "com.ltpo165.app", false, false, true, empty, empty),
+                "disabling skipCamera allows GCam");
+        check(!Prefs.eligible("com.blackmagicdesign.android.blackmagiccam", "com.ltpo165.app", false, true, true, empty, empty),
+                "skipCamera blocks Blackmagic Camera");
+        check(!Prefs.eligible("com.whatsapp", "com.ltpo165.app", true, true, true, empty, empty),
+                "in-app payment flag blocks WhatsApp during UPI PIN");
+        check(Prefs.eligible("com.whatsapp", "com.ltpo165.app", false, true, true, empty, empty),
+                "WhatsApp remains eligible outside UPI PIN");
+
         System.out.println("ALL " + passed + " DISPLAY GUARD TESTS PASSED!");
     }
 }

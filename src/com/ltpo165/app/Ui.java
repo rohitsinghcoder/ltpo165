@@ -46,7 +46,8 @@ abstract class Ui extends Activity {
                     ? insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout()
                             | WindowInsets.Type.ime())
                     : insets.getSystemWindowInsets();
-            int gutter = Math.max(dp(16), (view.getWidth() - bars.left - bars.right - dp(540)) / 2);
+            int width = view.getWidth() > 0 ? view.getWidth() : getResources().getDisplayMetrics().widthPixels;
+            int gutter = Math.max(dp(16), (width - bars.left - bars.right - dp(540)) / 2);
             view.setPadding(bars.left + gutter, bars.top, bars.right + gutter, bars.bottom);
             return insets;
         });
@@ -79,6 +80,16 @@ abstract class Ui extends Activity {
     int dp(float x) { return Math.round(x * getResources().getDisplayMetrics().density); }
     LinearLayout.LayoutParams full() { return new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT); }
     LinearLayout.LayoutParams weight() { return new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1); }
+
+    static int lerpArgb(int from, int to, float t) {
+        int a0 = (from >>> 24) & 0xff, r0 = (from >>> 16) & 0xff, g0 = (from >>> 8) & 0xff, b0 = from & 0xff;
+        int a1 = (to >>> 24) & 0xff, r1 = (to >>> 16) & 0xff, g1 = (to >>> 8) & 0xff, b1 = to & 0xff;
+        int a = a0 + Math.round((a1 - a0) * t);
+        int r = r0 + Math.round((r1 - r0) * t);
+        int g = g0 + Math.round((g1 - g0) * t);
+        int b = b0 + Math.round((b1 - b0) * t);
+        return (a << 24) | (r << 16) | (g << 8) | b;
+    }
 
     GradientDrawable fill(int color, int radius) {
         GradientDrawable d = new GradientDrawable();
@@ -210,9 +221,9 @@ abstract class Ui extends Activity {
     // Keep native checked state, keyboard input and accessibility with a consistent track on OEM skins.
     class Toggle extends CompoundButton {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final float density = getResources().getDisplayMetrics().density;
         private float fraction;
         private ValueAnimator slide;
-        private final android.animation.ArgbEvaluator colors = new android.animation.ArgbEvaluator();
 
         Toggle(String title, boolean checked) {
             super(Ui.this);
@@ -221,8 +232,10 @@ abstract class Ui extends Activity {
             setBackground(null);
             setPadding(0, 0, 0, 0);
             setChecked(checked);
-            setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(48)));
+            setLayoutParams(new LinearLayout.LayoutParams(px(48), px(48)));
         }
+
+        private int px(float dp) { return Math.round(dp * density); }
 
         @Override public CharSequence getAccessibilityClassName() { return "android.widget.Switch"; }
 
@@ -233,6 +246,7 @@ abstract class Ui extends Activity {
             float target = checked ? 1 : 0;
             if (!isLaidOut() || !ValueAnimator.areAnimatorsEnabled()) {
                 fraction = target;
+                invalidate();
                 return;
             }
             slide = ValueAnimator.ofFloat(fraction, target);
@@ -256,12 +270,14 @@ abstract class Ui extends Activity {
 
         @Override protected void onDraw(Canvas c) {
             float y = getHeight() / 2f;
-            paint.setColor((int) colors.evaluate(fraction, palette.switchOff, palette.switchOn));
-            c.drawRoundRect(0, y - dp(13.5f), getWidth(), y + dp(13.5f), dp(14), dp(14), paint);
+            float halfH = px(13.5f);
+            float trackR = px(14);
+            paint.setColor(lerpArgb(palette.switchOff, palette.switchOn, fraction));
+            c.drawRoundRect(0, y - halfH, getWidth(), y + halfH, trackR, trackR, paint);
             paint.setColor(android.graphics.Color.WHITE);
-            float x = dp(13.5f) + fraction * (getWidth() - dp(27));
+            float x = halfH + fraction * (getWidth() - px(27));
             float bulge = 4 * fraction * (1 - fraction);
-            float ry = dp(10.5f), rx = ry + dp(2) * bulge;
+            float ry = px(10.5f), rx = ry + px(2) * bulge;
             c.drawRoundRect(x - rx, y - ry, x + rx, y + ry, ry, ry, paint);
         }
     }
@@ -286,6 +302,8 @@ abstract class Ui extends Activity {
         private final SelectionMotion motion = new SelectionMotion();
         private final ValueAnimator flight = ValueAnimator.ofFloat(0, 1);
         private final int slop = ViewConfiguration.get(Ui.this).getScaledTouchSlop();
+        private final float density = getResources().getDisplayMetrics().density;
+        private final float fontScale = getResources().getConfiguration().fontScale;
         private final int[] colors = new int[33];
         private Shader finish;
         private int selected = -1;
@@ -293,16 +311,17 @@ abstract class Ui extends Activity {
         private boolean dragging;
         private TravelListener companion;
 
+        private int px(float dp) { return Math.round(dp * density); }
+
         Choices(String[] labels, int initial, IntConsumer listener) {
             super(Ui.this);
             setBackground(fill(palette.well, 18));
-            setPadding(dp(4), dp(3), dp(4), dp(3));
+            setPadding(px(4), px(3), px(4), px(3));
             setClipToPadding(false);
             setBaselineAligned(false);
             setWillNotDraw(false);
-            android.animation.ArgbEvaluator blend = new android.animation.ArgbEvaluator();
             for (int i = 0; i < colors.length; i++) {
-                colors[i] = (int) blend.evaluate(i / 32f, palette.secondary, palette.accent);
+                colors[i] = lerpArgb(palette.secondary, palette.accent, i / 32f);
             }
             flight.setInterpolator(null);
             flight.addUpdateListener(a -> {
@@ -313,8 +332,8 @@ abstract class Ui extends Activity {
                 int index = i;
                 TextView option = label(labels[i], 14, palette.secondary, true);
                 option.setGravity(Gravity.CENTER);
-                option.setMinimumHeight(dp(48));
-                option.setPadding(dp(1), dp(5), dp(1), dp(5));
+                option.setMinimumHeight(px(48));
+                option.setPadding(px(1), px(5), px(1), px(5));
                 option.setOnClickListener(v -> {
                     if (index == selected) return;
                     select(index);
@@ -348,12 +367,13 @@ abstract class Ui extends Activity {
         }
 
         private void renderPose() {
+            float baseTy = px(1) + px(4) * motion.lift;
             for (int i = 0; i < getChildCount(); i++) {
                 TextView item = (TextView) getChildAt(i);
                 float focus = Math.max(0, 1 - Math.abs(i - motion.position) * 1.35f);
                 int color = colors[Math.round(32 * focus)];
                 if (item.getCurrentTextColor() != color) item.setTextColor(color);
-                item.setTranslationY(-focus * (dp(1) + dp(4) * motion.lift));
+                item.setTranslationY(-focus * baseTy);
                 float scale = 1 + focus * (.035f + .045f * motion.lift);
                 item.setScaleX(scale);
                 item.setScaleY(scale);
@@ -378,29 +398,32 @@ abstract class Ui extends Activity {
             float center = (a.getLeft() + a.getRight()) * .5f
                     + (pos - i) * ((b.getLeft() + b.getRight()) - (a.getLeft() + a.getRight())) * .5f;
             float half = .5f * (a.getWidth() + (pos - i) * (b.getWidth() - a.getWidth()));
-            float left = center - half - dp(6) * motion.stretch;
-            float right = center + half + dp(6) * motion.stretch;
-            float lift = motion.lift * dp(5);
-            float top = dp(5) - lift, bottom = getHeight() - dp(5) - lift;
-            float r = dp(14) + dp(3) * motion.lift;
+            float stretchPx = px(6) * motion.stretch;
+            float left = center - half - stretchPx;
+            float right = center + half + stretchPx;
+            float lift = motion.lift * px(5);
+            int padY = px(5);
+            float top = padY - lift, bottom = getHeight() - padY - lift;
+            float r = px(14) + px(3) * motion.lift;
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(palette.light ? 0x12000000 : 0x45000000);
-            float shadow = dp(1.5f) + lift;
+            float shadow = px(1.5f) + lift;
             c.drawRoundRect(left, top + shadow, right, bottom + shadow, r, r, paint);
             paint.setColor(0xffffffff);
             paint.setShader(finish);
             c.drawRoundRect(left, top, right, bottom, r, r, paint);
             paint.setShader(null);
             paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(Math.max(1, dp(.7f)));
+            paint.setStrokeWidth(Math.max(1, px(.7f)));
             paint.setColor(palette.light ? 0x35b14f1d : 0x50ffb886);
             c.drawRoundRect(left, top, right, bottom, r, r, paint);
-            if (getHeight() <= dp(58) && getResources().getConfiguration().fontScale <= 1.25f) {
+            if (getHeight() <= px(58) && fontScale <= 1.25f) {
                 paint.setColor(palette.switchOn);
                 paint.setStrokeCap(Paint.Cap.ROUND);
-                paint.setStrokeWidth(dp(2));
-                float span = dp(6) + dp(6) * motion.stretch;
-                c.drawLine(center - span, bottom - dp(6), center + span, bottom - dp(6), paint);
+                paint.setStrokeWidth(px(2));
+                float span = px(6) + stretchPx;
+                float barY = bottom - px(6);
+                c.drawLine(center - span, barY, center + span, barY, paint);
             }
         }
 

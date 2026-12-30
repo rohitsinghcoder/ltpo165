@@ -16,9 +16,10 @@ final class EngineProbe {
     Config cfg=new Config();
     boolean destroyed,screenOn=true,powerSaveMode,isHolding,pkgIsPayment,pkgIsEligible=true,pkgIsGame;
     boolean sawTouchIdle,pendingSpeculativeVerify,sawLowGpuWhileParked,brightnessObserverRegistered;
-    int heldRateId,releaseRetryCount,dumpMissStreak,currentBrightness=100;
+    boolean releaseRetryScheduled,displayListenerRegistered,portraitMedia;
+    int heldRateId,releaseRetryCount,dumpMissStreak,currentBrightness=100,falseWakeStreak;
     long holdFailCooldownUntilMs,switchCount,speculativeVerifyAtMs,idleSinceMs,lastReleaseMs;
-    long lastSeenUserActivityMs,skippedSinceMs;
+    long lastSeenUserActivityMs,skippedSinceMs,displayRefreshEvents;
     String lastTrigger;
     State currentState=State.OFF;
     Object session=new Object(),brightnessObserver=new Object();
@@ -73,8 +74,11 @@ final class EngineProbe {
     Queue engineHandler=new Queue(),mainHandler=new Queue();
     boolean isKeyguardLocked(){return false;}
     boolean isFullscreenVideoPlaying(){return false;}
-    void resetForeground(){} void resetIdleTracking(){} void notifyListeners(){}
-    void syncDesiredPill(Config c){} void postUpdatePillIfVisible(){} void releaseStatusChanged(){}
+    boolean isPortraitMediaPlaying(){return portraitMedia;}
+    void unregisterDisplayRefreshListener(){displayListenerRegistered=false;}
+    void resetForeground(){} void resetIdleTracking(){falseWakeStreak=0;} void notifyListeners(){}
+    void syncDesiredPill(Config c){} void syncDesiredPill(Config c,boolean locked){syncDesiredPill(c);}
+    void postUpdatePillIfVisible(){} void releaseStatusChanged(){}
     void recordTransition(State state,String reason){} void refreshBrightnessCache(){}
     boolean refreshForegroundAppIfPermitted(boolean a,boolean b,long c){queries++;return a;}
     Object statusPillView;
@@ -178,10 +182,46 @@ final class EngineProbe {
             check(e.engineHandler.due==e.retryReleaseRunnable && e.engineHandler.delay==500L*i,"retry "+i);
             e.engineHandler.fire();
         }
-        check(e.releases==6 && e.engineHandler.due==null && e.stops==1 && e.display.pending(),"bounded shutdown");
+        check(e.releases==6 && e.engineHandler.due==e.retryReleaseRunnable
+                && e.engineHandler.delay==30_000L && e.stops==0 && e.display.pending(),
+                "30s recovery probe while pending without stopSelf");
         e.failRelease=false;
         e.recoverDisplay();
         check(!e.display.pending() && e.releases==7 && e.engineHandler.due==null,"explicit recovery");
+        e=new EngineProbe();
+        e.acquireHold(7,State.BOOSTED,"test");
+        e.failRelease=true;
+        e.cfg.enabled=false;
+        e.releaseHold(State.OFF,"master-off");
+        for(int i=1;i<=5;i++) e.engineHandler.fire();
+        check(e.engineHandler.due==e.retryReleaseRunnable && e.engineHandler.delay==30_000L && e.stops==0,
+                "30s probe scheduled on disabled exhaustion");
+        e.failRelease=false;
+        e.engineHandler.fire();
+        check(!e.display.pending() && e.stops==1 && e.engineHandler.due==null,
+                "30s probe clears pending and stops disabled service");
+        // C1: safety yield immediately retries even after MAX_RELEASE_RETRIES exhausted
+        e=new EngineProbe();
+        e.acquireHold(7,State.BOOSTED,"test");
+        e.failRelease=true;
+        e.releaseHold(State.PARKED_LTPO,"idle-timeout");
+        for(int i=1;i<=5;i++) e.engineHandler.fire();
+        check(e.releases==6 && e.releaseRetryCount==5 && e.engineHandler.delay==30_000L,"exhausted enters 30s probe");
+        e.failRelease=false;
+        e.releaseHold(State.SKIPPED_APP,"payment-safe");
+        check(!e.display.pending() && e.releases==7 && e.engineHandler.due==null,
+                "safety yield retries immediately after exhaustion");
+        // C1: engineTick immediately retries payment-safe when exhausted in 30s probe
+        e=new EngineProbe();
+        e.acquireHold(7,State.BOOSTED,"test");
+        e.failRelease=true;
+        e.releaseHold(State.PARKED_LTPO,"idle-timeout");
+        for(int i=1;i<=5;i++) e.engineHandler.fire();
+        e.pkgIsPayment=true;
+        e.failRelease=false;
+        e.engineTick();
+        check(!e.display.pending() && e.currentState==State.SKIPPED_APP,
+                "engineTick retries payment-safe immediately after exhaustion");
         e=new EngineProbe();
         e.acquireHold(7,State.BOOSTED,"test");
         e.screenOn=false; e.failRelease=true;
@@ -309,6 +349,89 @@ final class EngineProbe {
         SystemClock.now+=65;
         e.engineTick();
         check(e.isHolding && e.interactionCount==1,"current touch verifies speculation");
+        // False-wake exponential backoff (1.2s -> 2.4s -> 4.8s -> 9.6s -> 19.2s -> 30s) & gpu-touch stop
+        e=new EngineProbe();
+        e.latency=10;
+        e.sample=123;
+        long[] expectedCooldowns={1_200L,2_400L,4_800L,9_600L,19_200L,30_000L,30_000L};
+        for(int k=0;k<expectedCooldowns.length;k++){
+            SystemClock.now=400_000L+k*50_000L;
+            e.boostNowSpeculative("test",SystemClock.now,2000);
+            SystemClock.now+=65;
+            e.engineTick();
+            long gotCooldown=e.falseWakeCooldownUntilMs-SystemClock.now;
+            check(!e.isHolding && gotCooldown==expectedCooldowns[k],
+                    "false-wake exponential cooldown step "+k+" expected "+expectedCooldowns[k]+" got "+gotCooldown);
+        }
+        // With falseWakeStreak >= 2, speculative gpu-touch is suppressed even after cooldown expires
+        SystemClock.now=900_000L;
+        e.lastReleaseMs=899_000L;
+        e.lastParked120DumpMs=SystemClock.now;
+        e.sawLowGpuWhileParked=true;
+        e.vrrSnap.renderHz=120;
+        OplusOifaceBridge.gpu=0.20f;
+        int holdsBefore=e.holds;
+        e.engineTick();
+        check(e.holds==holdsBefore,"falseWakeStreak>=2 stops speculative gpu-touch");
+        // Confirmed touch resets falseWakeStreak to 0
+        e.sample=SystemClock.now;
+        e.boostNowSpeculative("test",SystemClock.now,2000);
+        SystemClock.now+=65;
+        e.engineTick();
+        check(e.isHolding && e.falseWakeStreak==0,"confirmed touch resets falseWakeStreak");
+        // Deep static VRR backoff when push listener is verified on a high-Hz app
+        e=new EngineProbe();
+        e.seenHighHzPkgs.add("app");
+        e.vrrSnap.renderHz=60;
+        SystemClock.now=500_000L;
+        e.idleSinceMs=SystemClock.now-10_000L;
+        check(e.engineTick()==70L,"fallback VRR delay 5..30s without push events");
+        e.displayListenerRegistered=true;
+        e.displayRefreshEvents=1L;
+        check(e.engineTick()==120L,"deep VRR delay 5..30s with verified push");
+        e.idleSinceMs=SystemClock.now-40_000L;
+        check(e.engineTick()==400L,"deep VRR delay 30..120s with verified push");
+        e.idleSinceMs=SystemClock.now-150_000L;
+        check(e.engineTick()==1_500L,"deep VRR delay >120s with verified push");
+        // Portrait media suppresses speculative gpu-touch & GPU fling-extension, while real touch still boosts
+        e=new EngineProbe();
+        e.latency=10;
+        e.portraitMedia=true;
+        SystemClock.now=600_000L;
+        e.lastReleaseMs=599_000L;
+        e.lastParked120DumpMs=SystemClock.now;
+        e.sawLowGpuWhileParked=true;
+        e.vrrSnap.renderHz=120;
+        OplusOifaceBridge.gpu=0.25f;
+        e.engineTick();
+        check(!e.isHolding,"portrait media suppresses speculative gpu-touch");
+        // Real touch still boosts during portrait media
+        e.lastParked120DumpMs=SystemClock.now-5_000L;
+        e.sample=SystemClock.now;
+        e.engineTick();
+        check(e.isHolding && "input".equals(e.lastTrigger),"real touch still boosts during portrait media");
+        // Portrait media suppresses GPU fling-extension once idle deadline passes
+        SystemClock.now=e.boostDeadlineMs+50L;
+        OplusOifaceBridge.gpu=0.30f;
+        e.engineTick();
+        check(!e.isHolding && "idle-input".equals(e.lastTrigger),
+                "portrait media suppresses GPU fling-extension");
+        // M2: boostNow never shortens an active longer boostDeadlineMs
+        e=new EngineProbe();
+        SystemClock.now=700_000L;
+        e.boostNow("initial",0L,3_000L);
+        long longDeadline=e.boostDeadlineMs;
+        e.boostNow("app-switch",0L,1_200L);
+        check(e.boostDeadlineMs==longDeadline,"boostNow never shortens active longer deadline");
+        // Detached pill on banking app backs off instead of 250ms polling
+        e=new EngineProbe();
+        e.cfg.showPill=true;
+        e.pkgIsPayment=true;
+        e.statusPillView=null;
+        SystemClock.now=800_000L;
+        check(e.engineTick()==1_000L,"detached pill on banking app avoids 250ms poll");
+        e.statusPillView=new Object();
+        check(e.engineTick()==250L,"attached pill still watches at 250ms");
         replaySwipe(100,200,2);
         replaySwipe(220,240,3);
         replaySwipe(300,320,5);

@@ -1,13 +1,79 @@
 package com.ltpo165.app;
 
+import java.util.Locale;
+
 /** Pure interval arithmetic. Only boundaries in the same live recording can form a pair. */
 final class MonitorStats {
     static final int EVERYDAY = 0, GRAY = 1, LIGHT = 2, WARMUP = -1;
     static final long TRIAL_MS = 60_000L;
+    static final long MIN_DISPLAY_MS = TRIAL_MS - 500L;
     static final int UNKNOWN = -1, STOCK = 0;
     static final long HOUR = 3_600_000L;
     static final long DAY = HOUR * 24;
     static final long CHECKPOINT = 5 * 60_000L;
+
+    /** Still display test picker lists Dark gray (0) and Light (1). */
+    static int surfaceForTestChoice(int choice) {
+        return choice == 1 ? LIGHT : GRAY;
+    }
+
+    static boolean hasDisplayableRate(Totals t) {
+        return t != null && t.ms >= MIN_DISPLAY_MS;
+    }
+
+    static double maxDisplayDrain(Totals a, Totals b) {
+        double da = hasDisplayableRate(a) ? a.drain() : 0;
+        double db = hasDisplayableRate(b) ? b.drain() : 0;
+        if (!Double.isFinite(da) || da < 0) da = 0;
+        if (!Double.isFinite(db) || db < 0) db = 0;
+        return Math.max(da, db);
+    }
+
+    static float barFraction(Totals t, double max) {
+        if (!hasDisplayableRate(t) || max <= 0) return 0f;
+        double drain = t.drain();
+        if (!Double.isFinite(drain) || drain <= 0) return 0f;
+        return (float) Math.min(1.0, drain / max);
+    }
+
+    static String formatDuration(long ms, Locale locale) {
+        if (ms <= 0) return "0 min";
+        if (ms < MIN_DISPLAY_MS) return "<1 min";
+        if (ms < 60_000L) return "1 min";
+        if (ms < HOUR) return (ms / 60_000L) + " min";
+        return String.format(locale, "%d h %02d min", ms / HOUR, ms / 60_000L % 60);
+    }
+
+    /** RFC 4180 CSV escaping with spreadsheet formula neutralization for text cells only. */
+    static String escapeCsvCell(String value, boolean isText) {
+        if (value == null || value.isEmpty()) return "";
+        String s = value;
+        if (isText) {
+            char first = s.charAt(0);
+            if (first == '=' || first == '+' || first == '-' || first == '@'
+                    || first == '\t' || first == '\r') {
+                s = "'" + s;
+            }
+        }
+        boolean quote = false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == ',' || c == '"' || c == '\n' || c == '\r') {
+                quote = true;
+                break;
+            }
+        }
+        if (!quote) return s;
+        StringBuilder out = new StringBuilder(s.length() + 4);
+        out.append('"');
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '"') out.append("\"\"");
+            else out.append(c);
+        }
+        out.append('"');
+        return out.toString();
+    }
 
     static final class Reading {
         long wall, elapsed, cpu, dumps, appVersion, releaseEpoch;
@@ -44,7 +110,7 @@ final class MonitorStats {
             if (dim >= 0) where += " AND dim_start=" + dim + " AND dim_end=" + dim;
             if (auto >= 0) where += " AND auto_brightness=" + auto + " AND auto_end=" + auto;
             if (night >= 0) where += " AND night_mode=" + night;
-            if (delay > 0) where += " AND (peak_hz=0 OR idle_ms=" + delay + ")";
+            if (delay > 0) where += " AND (peak_hz<=0 OR idle_ms=" + delay + ")";
             return where;
         }
     }
@@ -57,7 +123,7 @@ final class MonitorStats {
                 || (b.mode == UNKNOWN && !(b.stopping && a.mode > 0))) return Reason.UNKNOWN_MODE;
         if (a.brightnessMax != b.brightnessMax) return Reason.BRIGHTNESS_SCALE;
         long duration = b.elapsed - a.elapsed;
-        if (a.surface > 0 && (duration < TRIAL_MS - 500L || duration > TRIAL_MS + 2_000L
+        if (a.surface > 0 && (duration < MIN_DISPLAY_MS || duration > TRIAL_MS + 2_000L
                 || !a.interactive || !b.interactive || a.mode != b.mode || a.idleMs != b.idleMs
                 || a.autoBrightness != b.autoBrightness || a.night != b.night || a.saver != b.saver
                 || a.brightness < 0 || b.brightness < 0 || a.brightness != b.brightness))
@@ -102,8 +168,14 @@ final class MonitorStats {
             if (histogram == null || histogram.isEmpty()) return;
             for (String pair : histogram.split(" ")) {
                 int at = pair.indexOf('=');
-                int bin = Integer.parseInt(pair.substring(0, at));
-                bins[bin] += Long.parseLong(pair.substring(at + 1));
+                if (at <= 0 || at >= pair.length() - 1) continue;
+                try {
+                    int bin = Integer.parseInt(pair.substring(0, at));
+                    long count = Long.parseLong(pair.substring(at + 1));
+                    if (bin >= 1 && bin < bins.length && count > 0) {
+                        bins[bin] += count;
+                    }
+                } catch (NumberFormatException ignored) {}
             }
         }
 

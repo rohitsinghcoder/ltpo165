@@ -17,7 +17,8 @@ public class LtpoTileService extends TileService {
         super.onClick();
         boolean enabled = Prefs.isEnabled(this);
         LtpoEngineService svc = LtpoEngineService.getInstance();
-        switch (TileRecovery.choose(enabled, svc != null, LtpoEngineService.isReleasePending())) {
+        boolean running = svc != null && !svc.isStopping();
+        switch (TileRecovery.choose(enabled, running, LtpoEngineService.isReleasePending())) {
             case RETRY_RUNNING:
                 svc.onConfigChanged();
                 break;
@@ -33,8 +34,8 @@ public class LtpoTileService extends TileService {
                 svc.onConfigChanged();
                 break;
             case START_ENABLED:
-                // Service was killed by OEM or blocked at boot: recover instead of disabling.
-                if (!LtpoEngineService.start(this)) Prefs.setEnabled(this, false);
+                // Service was killed by OEM or blocked at boot: recover without wiping Master ON.
+                LtpoEngineService.start(this);
                 break;
             case ENABLE_AND_START:
                 Prefs.setEnabled(this, true);
@@ -48,7 +49,8 @@ public class LtpoTileService extends TileService {
         Tile tile = getQsTile();
         if (tile == null) return;
         boolean enabled = Prefs.isEnabled(this);
-        boolean running = LtpoEngineService.getInstance() != null;
+        LtpoEngineService svc = LtpoEngineService.getInstance();
+        boolean running = svc != null && !svc.isStopping();
         int peakHz = Prefs.rateIdToHz(Prefs.getPeakRateId(this));
 
         tile.setLabel("LTPO " + peakHz);
@@ -68,7 +70,7 @@ public class LtpoTileService extends TileService {
         } else {
             tile.setState(Tile.STATE_INACTIVE);
             if (Build.VERSION.SDK_INT >= 29) {
-                tile.setSubtitle(running ? "Stopping…" : "System refresh");
+                tile.setSubtitle(svc != null ? "Stopping…" : "System refresh");
             }
         }
         tile.updateTile();
