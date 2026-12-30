@@ -5,8 +5,11 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.LinearLayout;
@@ -36,6 +39,9 @@ public final class MonitorActivity extends Ui {
     private LinearLayout detail;
     private AlertDialog dialog;
     private LtpoEngineService.StateListener controller;
+    private final Runnable monitorListener = this::refresh;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private Uri pendingExport;
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -155,20 +161,25 @@ public final class MonitorActivity extends Ui {
         controller = Controller.addListener(this::updateControls);
         MonitorService.restore(this);
         MonitorService.boundary();
-        MonitorService.listen(this::refresh);
+        MonitorService.addListener(monitorListener);
+        runPendingExport();
         refresh();
     }
 
     @Override protected void onPause() {
         resumed = false;
         generation++;
-        MonitorService.listen(null);
+        MonitorService.removeListener(monitorListener);
         Controller.removeListener(controller);
+        controller = null;
         super.onPause();
     }
 
     @Override protected void onDestroy() {
-        if (dialog != null) dialog.dismiss();
+        if (dialog != null) {
+            dialog.dismiss();
+            dialog = null;
+        }
         super.onDestroy();
     }
 
@@ -182,6 +193,23 @@ public final class MonitorActivity extends Ui {
         out.putInt("peak", peak);
         out.putBoolean("interactive", interactive);
         super.onSaveInstanceState(out);
+    }
+
+    private void showDialog(AlertDialog.Builder builder) {
+        if (dialog != null) {
+            dialog.dismiss();
+            dialog = null;
+        }
+        dialog = builder.show();
+    }
+
+    private void runPendingExport() {
+        Uri uri = pendingExport;
+        if (uri == null) return;
+        pendingExport = null;
+        // Post on main so export queues on MonitorStore IO right after the async boundary write.
+        main.post(() -> MonitorStore.get(this).export(uri,
+                ok -> toast(ok ? "CSV saved" : "Could not save CSV")));
     }
 
     private void updateControls() {
@@ -233,13 +261,13 @@ public final class MonitorActivity extends Ui {
                     fmt("%.1f%% %s drain", Math.abs(diff), diff < 0 ? "less" : "more"));
             guidance.setText(mode + " compared with stock. Different workloads can change this result.");
         }
-        double max = Math.max(a.ms == 0 ? 0 : a.drain(), b.ms == 0 ? 0 : b.drain());
+        double max = maxDisplayDrain(a, b);
         for (int i = 0; i < 2; i++) {
             Totals t = i == 0 ? a : b;
             names[i].setText(i == 0 ? "Stock" : mode);
-            rates[i].setText(t.ms < 60_000 ? "—" : fmt("%.1f mAh/h", t.drain()));
+            rates[i].setText(!hasDisplayableRate(t) ? "—" : fmt("%.1f mAh/h", t.drain()));
             hours[i].setText(t.ms == 0 ? "No samples yet" : duration(t.ms) + fmt("  ·  %.1f mAh", t.uah / 1000.0));
-            bars[i].set(t.ms >= 60_000 && max > 0 ? (float) (t.drain() / max) : 0);
+            bars[i].set(barFraction(t, max));
         }
         coverage.setText(report.intervals + (report.intervals == 1 ? " valid interval · " : " valid intervals · ") + duration(report.ignoredMs)
                 + " excluded\nThis filter only changes the comparison.");
@@ -283,9 +311,7 @@ public final class MonitorActivity extends Ui {
     }
 
     private static String duration(long ms) {
-        if (ms < 60_000) return ms > 0 ? "<1 min" : "0 min";
-        if (ms < HOUR) return ms / 60_000 + " min";
-        return fmt("%d h %02d min", ms / HOUR, ms / 60_000 % 60);
+        return formatDuration(ms, Locale.getDefault());
     }
 
     private static String count(Totals t, long value) { return t.ms == 0 ? "—" : String.valueOf(value); }
@@ -354,7 +380,7 @@ public final class MonitorActivity extends Ui {
         note(content, "System theme cannot identify the color of another app’s screen.");
         note(content, "Dynamic idle delay in seconds");
         content.addView(new Choices(DELAY_LABELS, delay, i -> values[3] = i), full());
-        dialog = new AlertDialog.Builder(this).setTitle("Match conditions").setView(scroll)
+        showDialog(new AlertDialog.Builder(this).setTitle("Match conditions").setView(scroll)
                 .setNegativeButton("Cancel", null)
                 .setNeutralButton("Reset", (d, i) -> {
                     surface = brightness = night = delay = auto = 0;
@@ -366,7 +392,7 @@ public final class MonitorActivity extends Ui {
                     delay = values[3];
                     auto = values[4];
                     load();
-                }).show();
+                }));
     }
 
     private void startTest() {
@@ -376,15 +402,16 @@ public final class MonitorActivity extends Ui {
         int[] choice = {GRAY};
         LinearLayout content = column();
         content.setPadding(dp(18), dp(12), dp(18), dp(8));
-        content.addView(new Choices(new String[]{"Dark gray", "Light"}, 0, i -> choice[0] = i), full());
+        content.addView(new Choices(new String[]{"Dark gray", "Light"}, 0,
+                i -> choice[0] = MonitorStats.surfaceForTestChoice(i)), full());
         note(content, "Unplug the phone and set a comfortable fixed brightness. For 70 seconds the screen stays on with just the selected color. Tap to stop early.");
         note(content, "The first 10 seconds let refresh settle. Repeat with the other color at the same brightness. This measures battery drain and samples ColorOS rates. Physical panel Hz remains unknown.");
         android.widget.ScrollView scroll = new android.widget.ScrollView(this);
         scroll.addView(content);
-        dialog = new AlertDialog.Builder(this).setTitle("Still display test").setView(scroll)
+        showDialog(new AlertDialog.Builder(this).setTitle("Still display test").setView(scroll)
                 .setNegativeButton("Cancel", null).setPositiveButton("Start test", (d, i) ->
                         startActivityForResult(new Intent(this, SurfaceTestActivity.class)
-                                .putExtra("surface", choice[0]), TEST)).show();
+                                .putExtra("surface", choice[0]), TEST)));
     }
 
     private void export() {
@@ -398,6 +425,7 @@ public final class MonitorActivity extends Ui {
         super.onActivityResult(code, result, data);
         if (code == TEST && result == RESULT_OK && data != null) {
             surface = data.getIntExtra("surface", EVERYDAY);
+            if (surface < 0 || surface >= SURFACES.length) surface = EVERYDAY;
             brightness = night = delay = auto = 0;
             interactive = true;
             states.select(0);
@@ -412,19 +440,21 @@ public final class MonitorActivity extends Ui {
                     + (render > 0 && mode > 0 ? "ColorOS reported " + render + " Hz rendering in a "
                     + mode + " Hz mode. " : "ColorOS rates unavailable. ")
                     + "The panel’s physical refresh can be lower. The comparison now shows this background.";
-            dialog = new AlertDialog.Builder(this).setTitle(SURFACES[surface] + " complete")
-                    .setMessage(message).setPositiveButton("Done", null).show();
-            load();
+            showDialog(new AlertDialog.Builder(this).setTitle(SURFACES[surface] + " complete")
+                    .setMessage(message).setPositiveButton("Done", null));
+            if (resumed) load();
         }
         if (code == EXPORT && result == RESULT_OK && data != null && data.getData() != null) {
-            MonitorService.boundary();
-            MonitorStore.get(this).export(data.getData(), ok -> toast(ok ? "CSV saved" : "Could not save CSV"));
+            pendingExport = data.getData();
+            if (resumed) {
+                MonitorService.boundary();
+                runPendingExport();
+            }
         }
     }
 
     private void clear() {
-        if (dialog != null) dialog.dismiss();
-        dialog = new AlertDialog.Builder(this).setTitle("Clear monitor history?")
+        showDialog(new AlertDialog.Builder(this).setTitle("Clear monitor history?")
                 .setMessage("This stops recording and deletes local measurements. Your refresh settings and exported files stay unchanged.")
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Clear history", (d, i) -> {
@@ -433,7 +463,7 @@ public final class MonitorActivity extends Ui {
                         toast(ok ? "History cleared" : "Could not clear history");
                         refresh();
                     });
-                }).show();
+                }));
     }
 
     private void toast(String message) {

@@ -1,6 +1,8 @@
 package com.ltpo165.app;
 
+import android.app.AlertDialog;
 import android.content.Intent;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.view.Gravity;
@@ -18,9 +20,13 @@ public class MainActivity extends Ui {
     private TextView status, appSummary, recording;
     private Ribbon dial;
     private View dot;
+    private GradientDrawable dotBg;
+    private int dotColor;
     private Toggle master, pill;
+    private AlertDialog overlayDialog;
     private boolean pillRequested, awaitingUsage;
     private LtpoEngineService.StateListener stateListener;
+    private final Runnable monitorListener = this::updateRecording;
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -57,9 +63,8 @@ public class MainActivity extends Ui {
                 return;
             }
             if (checked && !Settings.canDrawOverlays(this)) {
-                pillRequested = true;
                 pill.setChecked(false);
-                Controller.permission(this, Settings.ACTION_MANAGE_OVERLAY_PERMISSION);
+                promptOverlayPermission();
                 return;
             }
             Prefs.setShowPill(this, checked);
@@ -72,6 +77,22 @@ public class MainActivity extends Ui {
         divider(rules, 52);
         link(rules, R.drawable.ic_motion, "Motion test", null,
                 v -> startActivity(new Intent(this, MotionActivity.class)));
+    }
+
+    private void promptOverlayPermission() {
+        if (overlayDialog != null) {
+            overlayDialog.dismiss();
+            overlayDialog = null;
+        }
+        overlayDialog = new AlertDialog.Builder(this)
+                .setTitle("Allow floating indicator?")
+                .setMessage("Showing the indicator requires the display-over-other-apps permission. Some banking, payment, or Play Integrity checks flag apps with overlay access, even though LTPO 165 hides the indicator in recognized payment apps.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Open settings", (d, i) -> {
+                    pillRequested = true;
+                    Controller.permission(this, Settings.ACTION_MANAGE_OVERLAY_PERMISSION);
+                })
+                .show();
     }
 
     private void hero() {
@@ -120,6 +141,9 @@ public class MainActivity extends Ui {
         gap(box, 6);
         LinearLayout line = row();
         dot = new View(this);
+        dotColor = palette.secondary;
+        dotBg = fill(dotColor, 4);
+        dot.setBackground(dotBg);
         line.addView(dot, dp(8), dp(8));
         status = label("", 14, palette.icon, false);
         status.setPadding(dp(9), 0, 0, 0);
@@ -177,20 +201,20 @@ public class MainActivity extends Ui {
     @Override protected void onResume() {
         super.onResume();
         MonitorService.restore(this);
-        recording.setText(MonitorService.status(this));
-        MonitorService.listen(() -> recording.setText(MonitorService.status(this)));
-        Controller.refreshPermissions();
+        updateRecording();
+        MonitorService.addListener(monitorListener);
         stateListener = Controller.addListener(this::update);
+        Controller.refreshPermissions();
         boolean overlay = Settings.canDrawOverlays(this);
         boolean usage = Controller.usage(this);
         boolean pillAllowed = overlay && usage;
         boolean pillChanged = false;
         if (awaitingUsage) {
             awaitingUsage = false;
-            pillRequested = usage;
             if (usage && !overlay) {
-                Controller.permission(this, Settings.ACTION_MANAGE_OVERLAY_PERMISSION);
-                return;
+                promptOverlayPermission();
+            } else {
+                pillRequested = usage;
             }
         }
         if (pillRequested && pillAllowed) {
@@ -233,11 +257,25 @@ public class MainActivity extends Ui {
         rate.setContentDescription("Peak rate " + hz + " hertz");
     }
 
+    private void updateRecording() {
+        if (isDestroyed() || isFinishing()) return;
+        String text = MonitorService.status(this);
+        if (!text.contentEquals(recording.getText())) recording.setText(text);
+    }
+
     @Override protected void onPause() {
-        MonitorService.listen(null);
+        MonitorService.removeListener(monitorListener);
         Controller.removeListener(stateListener);
         stateListener = null;
         super.onPause();
+    }
+
+    @Override protected void onDestroy() {
+        if (overlayDialog != null) {
+            overlayDialog.dismiss();
+            overlayDialog = null;
+        }
+        super.onDestroy();
     }
 
     private void update() {
@@ -245,12 +283,14 @@ public class MainActivity extends Ui {
         boolean on = Prefs.isEnabled(this);
         if (master.isChecked() != on) master.setChecked(on);
         String text = Controller.state(this);
-        if (!text.contentEquals(status.getText())) {
-            status.setText(text);
-            LtpoEngineService engine = LtpoEngineService.getInstance();
-            boolean active = on && engine != null && engine.isHolding();
-            dot.setBackground(fill(active ? palette.accent : on && engine != null
-                    ? palette.idle : palette.secondary, 4));
+        if (!text.contentEquals(status.getText())) status.setText(text);
+        LtpoEngineService engine = LtpoEngineService.getInstance();
+        boolean active = on && engine != null && engine.isHolding();
+        int nextColor = active ? palette.accent : on && engine != null
+                ? palette.idle : palette.secondary;
+        if (nextColor != dotColor) {
+            dotColor = nextColor;
+            dotBg.setColor(nextColor);
         }
     }
 }

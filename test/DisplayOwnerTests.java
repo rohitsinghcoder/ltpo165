@@ -140,6 +140,39 @@ public final class DisplayOwnerTests {
         check(!retrying.hold(second, 4), "failed late release prevents an overlapping vote");
         slowFailure.result = OplusRateBridge.RESULT_OK;
         check(retrying.release(second) && !retrying.pending(), "replacement retry clears slow failure");
+
+        // C2: OTA signature drift exceptions classify as RESULT_REFUSED (never wedge pending=true)
+        check(OplusRateBridge.classifyException(new IllegalArgumentException("bad arg"), true)
+                == OplusRateBridge.RESULT_REFUSED, "IAE is RESULT_REFUSED");
+        check(OplusRateBridge.classifyException(new UnsupportedOperationException("removed"), true)
+                == OplusRateBridge.RESULT_REFUSED, "UOE is RESULT_REFUSED");
+        check(OplusRateBridge.classifyException(new SecurityException("denied"), true)
+                == OplusRateBridge.RESULT_REFUSED, "SE is RESULT_REFUSED");
+        check(OplusRateBridge.classifyException(new RuntimeException("dead binder"), true)
+                == OplusRateBridge.RESULT_IPC_ERROR, "generic RuntimeException is RESULT_IPC_ERROR");
+        check(OplusRateBridge.classifyException(new IllegalArgumentException("pre-tx"), false)
+                == OplusRateBridge.RESULT_NOT_SENT, "unattempted exception is RESULT_NOT_SENT");
+
+        // tx 16 throwing OTA drift exception falls back cleanly to tx 13 without pending=true
+        StringBuilder otaCalls = new StringBuilder();
+        DisplayOwner otaFallback = new DisplayOwner(OplusRateBridge.withRetry((high, enable, rate) -> {
+            otaCalls.append(high ? "H" : "S").append(enable ? rate : "-");
+            if (high) return OplusRateBridge.classifyException(new IllegalArgumentException("ota tx16 drift"), true);
+            return OplusRateBridge.RESULT_OK;
+        }));
+        otaFallback.attach(first);
+        check(otaFallback.hold(first, 7) && !otaFallback.pending(), "OTA drift on tx16 falls back to tx13");
+        check(otaFallback.describe().equals("tx13(prio70)"), "active route is tx13 after tx16 drift");
+        check(otaFallback.release(first) && !otaFallback.pending(), "tx13 releases cleanly");
+        check(otaFallback.hold(first, 4) && otaFallback.release(first), "remembers tx16 disabled");
+        check(otaCalls.toString().equals("H7S7S-S4S-"), "exact fallback sequence: " + otaCalls);
+
+        // Both tx 16 and tx 13 refusing (e.g. UOE) never wedges pending=true
+        DisplayOwner bothRefused = new DisplayOwner(OplusRateBridge.withRetry((high, enable, rate) ->
+                OplusRateBridge.classifyException(new UnsupportedOperationException("ota removed"), true)));
+        bothRefused.attach(first);
+        check(!bothRefused.hold(first, 7) && !bothRefused.pending(), "both routes refused never wedges pending");
+
         System.out.println("ALL " + passed + " DISPLAY OWNER TESTS PASSED!");
     }
 }

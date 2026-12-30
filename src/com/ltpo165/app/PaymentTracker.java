@@ -22,11 +22,14 @@ final class PaymentTracker {
     // A paused activity can remain on screen under a dialog or in split screen.
     void onEvent(int type, String pkg, String cls, long wallTs) {
         if (type == UsageEvents.Event.ACTIVITY_RESUMED) onResumed(pkg, cls, wallTs);
-        else if (type == UsageEvents.Event.ACTIVITY_STOPPED) onStopped(pkg, cls, wallTs);
+        else if (type == UsageEvents.Event.ACTIVITY_STOPPED
+                || type == ForegroundTracker.EVENT_ACTIVITY_DESTROYED) {
+            onStopped(pkg, cls, wallTs);
+        }
     }
 
     synchronized void onResumed(String pkg, String cls, long wallTs) {
-        if (overflow || !Prefs.isPaymentPackage(pkg)) return;
+        if (overflow || !Prefs.isPaymentComponent(pkg, cls)) return;
         String key = componentKey(pkg, cls);
         Long stop = stoppedTs.get(key);
         if (stop != null && wallTs <= stop) return;
@@ -38,7 +41,7 @@ final class PaymentTracker {
     }
 
     synchronized void onStopped(String pkg, String cls, long wallTs) {
-        if (overflow || !Prefs.isPaymentPackage(pkg)) return;
+        if (overflow || !Prefs.isPaymentComponent(pkg, cls)) return;
         String key = componentKey(pkg, cls);
         Long prev = stoppedTs.get(key);
         if (prev == null || wallTs > prev) {

@@ -8,6 +8,7 @@ import android.database.sqlite.SQLiteOpenHelper;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 
 import java.io.BufferedWriter;
@@ -35,6 +36,7 @@ final class MonitorStore extends SQLiteOpenHelper {
 
     private final Context app;
     private int historyGeneration;
+    private long lastPruneElapsedMs = -1L;
 
     private MonitorStore(Context app) {
         super(app, "monitor.db", null, 2);
@@ -51,10 +53,27 @@ final class MonitorStore extends SQLiteOpenHelper {
                 + " lost_reports INTEGER, frame_bins TEXT)");
         db.execSQL("CREATE INDEX by_end ON intervals(end_utc_ms)");
         addConditions(db);
+        ensureQueryIndex(db);
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
         if (oldVersion < 2) addConditions(db);
+        ensureQueryIndex(db);
+    }
+
+    @Override public void onConfigure(SQLiteDatabase db) {
+        super.onConfigure(db);
+        db.enableWriteAheadLogging();
+        try {
+            db.execSQL("PRAGMA synchronous=NORMAL");
+        } catch (RuntimeException e) {
+            Log.w("LTPO165", "Could not configure SQLite synchronous mode", e);
+        }
+    }
+
+    @Override public void onOpen(SQLiteDatabase db) {
+        super.onOpen(db);
+        if (!db.isReadOnly()) ensureQueryIndex(db);
     }
 
     private void addConditions(SQLiteDatabase db) {
@@ -67,11 +86,36 @@ final class MonitorStore extends SQLiteOpenHelper {
         }
     }
 
+    private void ensureQueryIndex(SQLiteDatabase db) {
+        db.execSQL("CREATE INDEX IF NOT EXISTS by_query ON intervals(surface, interactive, peak_hz, end_utc_ms)");
+    }
+
+    private SQLiteDatabase openReadable() {
+        return getReadableDatabase();
+    }
+
     private SQLiteDatabase open() {
-        SQLiteDatabase db = getWritableDatabase();
+        return openReadable();
+    }
+
+    private SQLiteDatabase openWritable() {
+        return getWritableDatabase();
+    }
+
+    private void pruneIfDue(SQLiteDatabase db) {
+        long elapsed = SystemClock.elapsedRealtime();
+        if (lastPruneElapsedMs >= 0L && elapsed - lastPruneElapsedMs < DAY) return;
+        long now = System.currentTimeMillis();
+        if (now <= KEEP_DAYS * DAY) return;
+        long maxEndUtc = Long.MIN_VALUE;
+        try (Cursor c = db.rawQuery("SELECT max(end_utc_ms) FROM intervals", null)) {
+            if (c.moveToFirst() && !c.isNull(0)) maxEndUtc = c.getLong(0);
+        }
+        // Skip pruning if wall clock jumped forward more than 7 days past stored history.
+        if (maxEndUtc != Long.MIN_VALUE && now - maxEndUtc > 7 * DAY) return;
         db.delete("intervals", "end_utc_ms < ?", new String[]{
-                Long.toString(System.currentTimeMillis() - KEEP_DAYS * DAY)});
-        return db;
+                Long.toString(now - KEEP_DAYS * DAY)});
+        lastPruneElapsedMs = elapsed;
     }
 
     void write(Reading a, Reading b, Totals t, TrialSave trial) {
@@ -121,7 +165,9 @@ final class MonitorStore extends SQLiteOpenHelper {
                 v.put("frame_ns", t.frameNanos);
                 v.put("lost_reports", t.lost);
                 if (t.frames > 0) v.put("frame_bins", t.histogram());
-                long row = open().insertOrThrow("intervals", null, v);
+                SQLiteDatabase db = openWritable();
+                pruneIfDue(db);
+                long row = db.insertOrThrow("intervals", null, v);
                 if (row == -1) throw new IllegalStateException("No monitor interval inserted");
                 return reason == Reason.VALID;
             }, trial, MAIN::post, () -> generation == historyGeneration, e -> {
@@ -152,14 +198,18 @@ final class MonitorStore extends SQLiteOpenHelper {
                         + filter.clause() + " GROUP BY peak_hz, quality";
                 String[] args = {Long.toString(System.currentTimeMillis() - days * DAY),
                         interactive ? "1" : "0", Integer.toString(peak)};
-                SQLiteDatabase db = open();
+                SQLiteDatabase db = openReadable();
                 try (Cursor c = db.rawQuery(sql, args)) {
                     while (c.moveToNext()) {
                         if (!"VALID".equals(c.getString(1))) {
                             r.ignoredMs += c.getLong(3);
                             continue;
                         }
-                        Totals t = c.getInt(0) == STOCK ? r.stock : r.dynamic;
+                        int hz = c.getInt(0);
+                        Totals t;
+                        if (hz == STOCK) t = r.stock;
+                        else if (hz == peak) t = r.dynamic;
+                        else continue;
                         r.intervals += c.getInt(2);
                         t.ms = c.getLong(3);
                         t.uah = c.getLong(4);
@@ -183,7 +233,11 @@ final class MonitorStore extends SQLiteOpenHelper {
                             + " WHERE end_utc_ms >= ? AND interactive = ? AND peak_hz IN (0,?)"
                             + " AND quality = 'VALID' AND frame_bins IS NOT NULL" + filter.clause(), args)) {
                         while (c.moveToNext()) {
-                            Totals t = c.getInt(0) == STOCK ? r.stock : r.dynamic;
+                            int hz = c.getInt(0);
+                            Totals t;
+                            if (hz == STOCK) t = r.stock;
+                            else if (hz == peak) t = r.dynamic;
+                            else continue;
                             t.merge(c.getString(1));
                         }
                     }
@@ -202,32 +256,45 @@ final class MonitorStore extends SQLiteOpenHelper {
         IO.execute(() -> {
             try {
                 getWritableDatabase().delete("intervals", null, null);
+                lastPruneElapsedMs = -1L;
                 MAIN.post(() -> done.accept(true));
             } catch (RuntimeException e) {
+                Log.w("LTPO165", "Monitor clear failed", e);
                 MAIN.post(() -> done.accept(false));
             }
         });
     }
 
+    private OutputStream openExportStream(Uri uri) throws IOException {
+        try {
+            return app.getContentResolver().openOutputStream(uri, "wt");
+        } catch (IllegalArgumentException | UnsupportedOperationException e) {
+            return app.getContentResolver().openOutputStream(uri, "w");
+        }
+    }
+
     void export(Uri uri, Consumer<Boolean> done) {
         IO.execute(() -> {
             try (Cursor rows = open().rawQuery("SELECT * FROM intervals ORDER BY end_utc_ms, rowid", null);
-                 OutputStream out = app.getContentResolver().openOutputStream(uri, "wt")) {
+                 OutputStream out = openExportStream(uri)) {
                 if (out == null) throw new IOException("No output stream");
                 try (BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(out, StandardCharsets.UTF_8))) {
                     writer.write(String.join(",", rows.getColumnNames()));
                     writer.newLine();
+                    int cols = rows.getColumnCount();
                     while (rows.moveToNext()) {
-                        // Columns contain only numbers, fixed enums and space-separated bin counts.
-                        for (int i = 0; i < rows.getColumnCount(); i++) {
+                        for (int i = 0; i < cols; i++) {
                             if (i > 0) writer.write(',');
-                            if (!rows.isNull(i)) writer.write(rows.getString(i));
+                            int type = rows.getType(i);
+                            if (type == Cursor.FIELD_TYPE_NULL || type == Cursor.FIELD_TYPE_BLOB) continue;
+                            writer.write(escapeCsvCell(rows.getString(i), type == Cursor.FIELD_TYPE_STRING));
                         }
                         writer.newLine();
                     }
                 }
                 MAIN.post(() -> done.accept(true));
             } catch (IOException | RuntimeException e) {
+                Log.w("LTPO165", "Monitor export failed", e);
                 MAIN.post(() -> done.accept(false));
             }
         });

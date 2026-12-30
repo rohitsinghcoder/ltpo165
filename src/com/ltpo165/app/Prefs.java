@@ -81,7 +81,35 @@ public final class Prefs {
             "com.enstage.wibmo.hdfc",                     // HDFC PayZapp / Wibmo
             "com.paypal.android.p2pmobile",               // PayPal
             "com.revolut.revolut",                        // Revolut
-            "com.samsung.android.spay"                    // Samsung Pay
+            "com.samsung.android.spay",                   // Samsung Pay
+            "com.samsung.android.spaymini",               // Samsung Pay Mini
+            "com.nextbillion.groww",                      // Groww
+            "com.zerodha.kite3",                          // Zerodha Kite
+            "com.zerodha.coin",                           // Zerodha Coin
+            "com.digilocker.android",                     // DigiLocker
+            "in.gov.uidai.mAadhaarPlus",                  // mAadhaar
+            "com.paytmmoney",                             // Paytm Money
+            "com.icici.direct",                           // ICICI Direct
+            "com.kotak.neo",                              // Kotak Neo
+            "in.upstox.app",                              // Upstox
+            "in.upstox.pro",                              // Upstox Pro
+            "com.msf.angelmobile",                        // Angel One
+            "in.indwealth",                               // INDmoney
+            "com.dhan.live",                              // Dhan
+            "com.sbi.yonobusiness",                       // YONO Business
+            "com.infrasoft.uboi",                         // Union Bank Vyom
+            "com.boi.ua.android",                         // BOI Mobile
+            "com.iexceed.ib.indsmart",                    // IndSMART
+            "com.fss.iob6",                               // IOB Mobile
+            "com.snapwork.IDBI",                          // IDBI GO Mobile+
+            "com.iexceed.appzillon.ippbMB",               // IPPB Mobile Banking
+            "com.federal.fedbook",                        // FedBook
+            "com.fss.pnbpsp",                             // BHIM PNB
+            "org.altruist.BajajExperia",                  // Bajaj Finserv
+            "com.jio.jiofinance",                         // JioFinance
+            "com.tatadigital.tcp",                        // Tata Neu
+            "com.cheq.android",                           // CheQ
+            "com.popclub.android"                         // POP UPI
     ));
 
     private Prefs() {}
@@ -196,11 +224,18 @@ public final class Prefs {
 
     public static boolean isCameraPackage(String pkg) {
         if (pkg == null || pkg.isEmpty()) return false;
-        return pkg.equals("com.oplus.camera")
-                || pkg.equals("com.oneplus.camera")
-                || pkg.equals("com.android.camera")
-                || pkg.equals("com.android.camera2")
-                || pkg.contains(".camera");
+        String lower = pkg.toLowerCase(Locale.ROOT);
+        return lower.equals("com.oplus.camera")
+                || lower.equals("com.oneplus.camera")
+                || lower.equals("com.android.camera")
+                || lower.equals("com.android.camera2")
+                || lower.contains(".camera")
+                || lower.contains("googlecamera")
+                || lower.equals("org.codeaurora.snapcam")
+                || lower.equals("net.sourceforge.opencamera")
+                || lower.equals("com.blackmagicdesign.android.blackmagiccam")
+                || lower.equals("com.riseupgames.proshot2")
+                || lower.equals("com.motioncam.pro");
     }
 
     public static boolean isPaymentPackage(String pkg) {
@@ -212,5 +247,14 @@ public final class Prefs {
                 || lower.contains("paisa")
                 || lower.contains("payzapp")
                 || lower.contains("imobile");
+    }
+
+    public static boolean isPaymentComponent(String pkg, String cls) {
+        if (isPaymentPackage(pkg)) return true;
+        if (cls == null || cls.isEmpty()) return false;
+        String lower = cls.toLowerCase(Locale.ROOT);
+        return lower.contains("org.npci.upi.")
+                || lower.contains("com.whatsapp.payments.")
+                || lower.contains("indiaupi");
     }
 }

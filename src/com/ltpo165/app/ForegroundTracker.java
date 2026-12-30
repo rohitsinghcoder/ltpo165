@@ -7,6 +7,8 @@ import java.util.Objects;
 
 /** Engine-thread state for overlapping UsageEvents windows. No daily usage estimates. */
 final class ForegroundTracker {
+    /** Hidden {@code UsageEvents.Event.ACTIVITY_DESTROYED} (value 24). */
+    static final int EVENT_ACTIVITY_DESTROYED = 24;
     private static final long HISTORY_MS = 30_000L;
     private static final long OVERLAP_MS = 1_000L;
     private final Component[] components = new Component[64];
@@ -67,7 +69,9 @@ final class ForegroundTracker {
             return;
         }
         // A PAUSED activity can still be visible under a dialog or in split screen.
-        if (type != Event.ACTIVITY_RESUMED && type != Event.ACTIVITY_STOPPED) return;
+        boolean isResumed = (type == Event.ACTIVITY_RESUMED);
+        boolean isStopped = (type == Event.ACTIVITY_STOPPED || type == EVENT_ACTIVITY_DESTROYED);
+        if (!isResumed && !isStopped) return;
         if (pkg == null || pkg.isEmpty()) return;
         payments.onEvent(type, pkg, cls, timestamp);
         if (overflow) return;
@@ -84,9 +88,9 @@ final class ForegroundTracker {
             components[count++] = component;
         }
         Component c = components[i];
-        if (timestamp > c.timestamp || (timestamp == c.timestamp && type == Event.ACTIVITY_STOPPED)) {
+        if (timestamp > c.timestamp || (timestamp == c.timestamp && isStopped)) {
             c.timestamp = timestamp;
-            c.visible = type == Event.ACTIVITY_RESUMED;
+            c.visible = isResumed;
         }
     }
 

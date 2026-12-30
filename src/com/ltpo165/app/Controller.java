@@ -42,8 +42,9 @@ final class Controller {
     }
 
     static void ensureRunning(Context c) {
+        LtpoEngineService service = LtpoEngineService.getInstance();
         if ((Prefs.isEnabled(c) || LtpoEngineService.isReleasePending())
-                && LtpoEngineService.getInstance() == null) {
+                && (service == null || service.isStopping())) {
             startFromUi(c);
         }
     }
@@ -58,8 +59,9 @@ final class Controller {
 
     static void changed(Context c) {
         LtpoEngineService service = LtpoEngineService.getInstance();
-        if (service != null) service.onConfigChanged();
+        if (service != null && !service.isStopping()) service.onConfigChanged();
         else if (Prefs.isEnabled(c)) startFromUi(c);
+        else if (service != null) service.onConfigChanged();
     }
 
     private static void startFromUi(Context c) {
@@ -74,7 +76,7 @@ final class Controller {
         LtpoEngineService service = LtpoEngineService.getInstance();
         if (LtpoEngineService.isReleasePending()) return "Release unconfirmed";
         if (!Prefs.isEnabled(c)) return service == null ? "Off · System" : "Stopping…";
-        if (service == null) return "Waiting for service";
+        if (service == null || service.isStopping()) return "Waiting for service";
         switch (service.getCurrentState()) {
             case BOOSTED: return "Boost active";
             case PARKED_LTPO:

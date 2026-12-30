@@ -1,5 +1,6 @@
 package com.ltpo165.app;
 
+import android.os.BadParcelableException;
 import android.os.IBinder;
 import android.os.Parcel;
 import android.util.Log;
@@ -110,6 +111,23 @@ public final class OplusRateBridge {
         });
     }
 
+    /**
+     * Classify exceptions thrown during Binder vote transactions.
+     * OTA signature drift (IllegalArgumentException, UnsupportedOperationException,
+     * BadParcelableException) and SecurityException are treated as explicit refusals so
+     * DisplayVote can disable tx 16 and fall back cleanly to tx 13 instead of wedging pending=true.
+     */
+    static int classifyException(Throwable t, boolean attempted) {
+        if (!attempted) return RESULT_NOT_SENT;
+        if (t instanceof SecurityException
+                || t instanceof IllegalArgumentException
+                || t instanceof UnsupportedOperationException
+                || t instanceof BadParcelableException) {
+            return RESULT_REFUSED;
+        }
+        return RESULT_IPC_ERROR;
+    }
+
     // Both routes have the same argument layout. Only tx13 returns a boolean.
     static int transact(IBinder svc, IBinder token, boolean high, boolean enable, int rateId) {
         if (svc == null) return RESULT_NOT_SENT;
@@ -124,18 +142,26 @@ public final class OplusRateBridge {
             int code = high ? psModeTx() : tokenTx();
             attempted = true;
             if (!svc.transact(code, data, reply, 0)) return RESULT_REFUSED;
-            if (reply.dataAvail() < Integer.BYTES) return RESULT_IPC_ERROR;
+            if (reply.dataAvail() < Integer.BYTES) {
+                cachedService = null;
+                return RESULT_IPC_ERROR;
+            }
             reply.readException();
             if (high) return RESULT_OK;
-            if (reply.dataAvail() < Integer.BYTES) return RESULT_IPC_ERROR;
+            if (reply.dataAvail() < Integer.BYTES) {
+                cachedService = null;
+                return RESULT_IPC_ERROR;
+            }
             return reply.readInt() != 0 ? RESULT_OK : RESULT_REFUSED;
-        } catch (SecurityException se) {
-            Log.w(TAG, "Display vote denied", se);
-            return attempted ? RESULT_REFUSED : RESULT_NOT_SENT;
         } catch (Throwable t) {
-            cachedService = null;
-            Log.w(TAG, "Display vote transaction failed", t);
-            return attempted ? RESULT_IPC_ERROR : RESULT_NOT_SENT;
+            int result = classifyException(t, attempted);
+            if (result == RESULT_REFUSED) {
+                Log.w(TAG, "Display vote refused", t);
+            } else {
+                cachedService = null;
+                Log.w(TAG, "Display vote transaction failed", t);
+            }
+            return result;
         } finally {
             data.recycle();
             reply.recycle();

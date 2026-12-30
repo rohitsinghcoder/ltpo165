@@ -8,7 +8,7 @@ SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/android-sdk}}"
 if [ -f "$SDK/platforms/android-36/android.jar" ]; then
   ANDROID_JAR="$SDK/platforms/android-36/android.jar"
 else
-  ANDROID_JAR="$(find "$SDK/platforms" -maxdepth 2 -name 'android.jar' 2>/dev/null | sort -V | tail -n 1)"
+  ANDROID_JAR="$(find "$SDK/platforms" -maxdepth 2 -name 'android.jar' 2>/dev/null | sort -V | tail -n 1 || true)"
 fi
 [ -f "${ANDROID_JAR:-}" ] || { echo "ERROR: android.jar not found under $SDK/platforms" >&2; exit 1; }
 
@@ -20,9 +20,9 @@ else
   BT="${D8_PATH:+$(dirname "$(dirname "$D8_PATH")")}"
 fi
 if [ -z "${BT:-}" ] || [ ! -f "$BT/lib/d8.jar" ]; then
-  BT="$(ls -d "$SDK/build-tools"/* 2>/dev/null | sort -V | tail -n 1)"
+  BT="$(ls -d "$SDK/build-tools"/* 2>/dev/null | sort -V | tail -n 1 || true)"
 fi
-[ -f "$BT/lib/d8.jar" ] || { echo "ERROR: d8.jar not found under $SDK/build-tools" >&2; exit 1; }
+[ -n "${BT:-}" ] && [ -f "$BT/lib/d8.jar" ] || { echo "ERROR: d8.jar not found under $SDK/build-tools" >&2; exit 1; }
 
 # On Termux ARM64 prefer native $PREFIX/bin/aapt2; on Linux x86_64 CI use SDK build-tools aapt2
 if command -v aapt2 >/dev/null 2>&1; then
@@ -34,7 +34,7 @@ else
   exit 1
 fi
 
-VERSION_NAME="$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' "$PROJ/AndroidManifest.xml" | head -n 1)"
+VERSION_NAME="$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' "$PROJ/AndroidManifest.xml" | head -n 1 || true)"
 VERSION_NAME="${VERSION_NAME:-dev}"
 
 BUILD="$PROJ/build"
@@ -91,11 +91,20 @@ java -cp "$BT/lib/d8.jar" com.android.tools.r8.D8 \
   --output "$DEX" \
   "${CLASS_FILES[@]}"
 
-echo "[4/5] Packaging & 4-byte aligning APK..."
-python3 - "$UNALIGNED" "$DEX/classes.dex" "$ALIGNED" << 'PY'
-import sys, zipfile
+shopt -s nullglob
+DEX_FILES=("$DEX"/classes*.dex)
+shopt -u nullglob
+[ "${#DEX_FILES[@]}" -gt 0 ] || { echo "ERROR: no classes*.dex found in $DEX" >&2; exit 1; }
 
-src_apk, dex_path, dst_apk = sys.argv[1], sys.argv[2], sys.argv[3]
+echo "[4/5] Packaging & 4-byte aligning APK (${#DEX_FILES[@]} dex)..."
+python3 - "$UNALIGNED" "$ALIGNED" "${DEX_FILES[@]}" << 'PY'
+import os, sys, zipfile
+
+src_apk, dst_apk, dex_paths = sys.argv[1], sys.argv[2], sys.argv[3:]
+
+def dex_sort_key(path):
+    name = os.path.basename(path)
+    return (0 if name == "classes.dex" else 1, len(name), name)
 
 def write_aligned(zout, zinfo, data, align=4):
     if zinfo.compress_type == zipfile.ZIP_STORED and align > 1:
@@ -117,24 +126,26 @@ with zipfile.ZipFile(src_apk, "r") as zin, zipfile.ZipFile(dst_apk, "w") as zout
         else:
             zi.compress_type = zipfile.ZIP_DEFLATED
             zout.writestr(zi, data)
-    with open(dex_path, "rb") as f:
-        dex_data = f.read()
-    zi = zipfile.ZipInfo("classes.dex")
-    zi.compress_type = zipfile.ZIP_DEFLATED
-    zout.writestr(zi, dex_data)
+    for dex_path in sorted(dex_paths, key=dex_sort_key):
+        with open(dex_path, "rb") as f:
+            dex_data = f.read()
+        zi = zipfile.ZipInfo(os.path.basename(dex_path))
+        zi.compress_type = zipfile.ZIP_DEFLATED
+        zout.writestr(zi, dex_data)
 PY
 
 echo "[5/5] Signing APK with $KEYSTORE (alias=$KEY_ALIAS)..."
+export KS_PASS KEY_PASS
 if [ ! -f "$KEYSTORE" ]; then
   mkdir -p "$(dirname "$KEYSTORE")"
-  keytool -genkeypair -v -keystore "$KEYSTORE" -storepass "$KS_PASS" -keypass "$KEY_PASS" \
+  keytool -genkeypair -v -keystore "$KEYSTORE" -storepass:env KS_PASS -keypass:env KEY_PASS \
     -alias "$KEY_ALIAS" -keyalg RSA -keysize 2048 -validity 10000 \
     -dname "CN=LTPO165,OU=Dev,O=Local,L=Phone,ST=NA,C=IN" >/dev/null 2>&1
 fi
 java -jar "$BT/lib/apksigner.jar" sign \
   --ks "$KEYSTORE" \
-  --ks-pass "pass:$KS_PASS" \
-  --key-pass "pass:$KEY_PASS" \
+  --ks-pass env:KS_PASS \
+  --key-pass env:KEY_PASS \
   --ks-key-alias "$KEY_ALIAS" \
   --out "$OUT_APK" \
   "$ALIGNED"

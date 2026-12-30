@@ -161,6 +161,79 @@ public final class MonitorTests {
         metrics.frame(500_000_000, 8_000_000, 0);
         check(metrics.close(120).p95() == 128, "overflow bin");
 
+        // Still display test surface mapping (Dark gray -> GRAY=1, Light -> LIGHT=2).
+        check(surfaceForTestChoice(0) == GRAY, "choice 0 maps to GRAY");
+        check(surfaceForTestChoice(1) == LIGHT, "choice 1 maps to LIGHT");
+        check(surfaceForTestChoice(-1) == GRAY, "out-of-range choice defaults safely to GRAY");
+        check(surfaceForTestChoice(2) == GRAY, "unknown choice defaults safely to GRAY");
+
+        // MIN_DISPLAY_MS threshold, bar scaling, and 59.5s-60s duration formatting.
+        check(MIN_DISPLAY_MS == 59_500L, "MIN_DISPLAY_MS matches valid still-display trial floor");
+        Totals shortStock = new Totals(), trialDynamic = new Totals();
+        shortStock.ms = 5_000L;
+        shortStock.uah = 10_000L; // 7200 mAh/h noise spike from <1 min sample
+        trialDynamic.ms = MIN_DISPLAY_MS;
+        trialDynamic.uah = 5_000L;
+        check(!hasDisplayableRate(shortStock), "sub-threshold sample rate stays hidden");
+        check(hasDisplayableRate(trialDynamic), "59.5s valid trial displays rate");
+        double scaledMax = maxDisplayDrain(shortStock, trialDynamic);
+        check(Math.abs(scaledMax - trialDynamic.drain()) < 0.0001,
+                "sub-threshold sample cannot crush bar scaling");
+        check(barFraction(shortStock, scaledMax) == 0f, "sub-threshold bar stays zero");
+        check(Math.abs(barFraction(trialDynamic, scaledMax) - 1f) < 0.0001f,
+                "valid 59.5s trial fills full bar when sole displayable mode");
+        Totals almostTrial = new Totals();
+        almostTrial.ms = MIN_DISPLAY_MS - 1L;
+        almostTrial.uah = 5_000L;
+        check(!hasDisplayableRate(almostTrial), "59,499 ms stays below display threshold");
+        check(formatDuration(0L, java.util.Locale.US).equals("0 min"), "0 ms formats as 0 min");
+        check(formatDuration(1_000L, java.util.Locale.US).equals("<1 min"), "1 s formats as <1 min");
+        check(formatDuration(59_499L, java.util.Locale.US).equals("<1 min"), "59.499 s formats as <1 min");
+        check(formatDuration(59_500L, java.util.Locale.US).equals("1 min"), "59.5 s formats as 1 min");
+        check(formatDuration(59_999L, java.util.Locale.US).equals("1 min"), "59.999 s formats as 1 min");
+        check(formatDuration(60_000L, java.util.Locale.US).equals("1 min"), "60 s formats as 1 min");
+        check(formatDuration(120_000L, java.util.Locale.US).equals("2 min"), "120 s formats as 2 min");
+        check(formatDuration(HOUR + 60_000L, java.util.Locale.US).equals("1 h 01 min"),
+                "hour duration formatting");
+
+        // Filter.clause() delay predicate retains UNKNOWN (-1) and STOCK (0) via peak_hz<=0.
+        Filter delayed = new Filter(EVERYDAY, -1, -1, 2000, -1);
+        check(delayed.clause().equals(" AND surface=0 AND (peak_hz<=0 OR idle_ms=2000)"),
+                "delay filter preserves UNKNOWN_MODE (-1) and STOCK (0)");
+        Filter fullFilter = new Filter(GRAY, Filter.dimForChoice(1), 1, 1500, 0);
+        check(fullFilter.clause().equals(
+                " AND surface=1 AND dim_start=1 AND dim_end=1 AND auto_brightness=0 AND auto_end=0"
+                + " AND night_mode=1 AND (peak_hz<=0 OR idle_ms=1500)"),
+                "combined filter clause parity");
+
+        // Totals.merge() resilience against malformed, negative, and out-of-bounds histogram tokens.
+        Totals resilient = new Totals();
+        resilient.merge(null);
+        resilient.merge("");
+        resilient.merge("   ");
+        resilient.merge("garbage =5 10= abc=5 10=xyz 0=5 -1=5 257=5 999999=5 10=-3 10=95  bad  20=5");
+        resilient.frames = 100;
+        check(resilient.p95() == 5.0, "malformed frame_bins tokens skipped without crashing");
+        check(resilient.histogram().equals("10=95 20=5"), "only valid positive in-range bins merged");
+
+        // CSV cell escaping: RFC 4180 quoting + formula neutralization on text cells only.
+        check(escapeCsvCell(null, true).equals(""), "null CSV cell becomes empty");
+        check(escapeCsvCell("", true).equals(""), "empty CSV cell stays empty");
+        check(escapeCsvCell("VALID", true).equals("VALID"), "plain enum unchanged");
+        check(escapeCsvCell("10=95 20=5", true).equals("10=95 20=5"), "histogram text unchanged");
+        check(escapeCsvCell("-1", false).equals("-1"), "negative numeric cell not prefixed");
+        check(escapeCsvCell("+42", false).equals("+42"), "signed numeric cell not prefixed");
+        check(escapeCsvCell("=CMD()", true).equals("'=CMD()"), "leading = prefixed on text");
+        check(escapeCsvCell("+1+2", true).equals("'+1+2"), "leading + prefixed on text");
+        check(escapeCsvCell("-1", true).equals("'-1"), "leading - prefixed on text");
+        check(escapeCsvCell("@SUM(A1)", true).equals("'@SUM(A1)"), "leading @ prefixed on text");
+        check(escapeCsvCell("\tval", true).equals("'\tval"), "leading tab prefixed on text");
+        check(escapeCsvCell("\rval", true).equals("\"'\rval\""), "leading CR prefixed and quoted on text");
+        check(escapeCsvCell("a,b", true).equals("\"a,b\""), "comma triggers RFC 4180 quotes");
+        check(escapeCsvCell("say \"hi\"", true).equals("\"say \"\"hi\"\"\""), "quotes doubled in CSV");
+        check(escapeCsvCell("line1\nline2", true).equals("\"line1\nline2\""), "newline triggers quotes");
+        check(escapeCsvCell("=1,2", true).equals("\"'=1,2\""), "formula + comma prefixed and quoted");
+
         System.out.println("ALL " + passed + " MONITOR UNIT TESTS PASSED!");
     }
 }

@@ -9,10 +9,16 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+
 public class SettingsActivity extends Ui {
-    private TextView access, state, stats, inputMode;
+    private final ExecutorService probeExecutor = Executors.newSingleThreadExecutor();
+    private TextView access, state, stats, displayService, inputMode;
     private LinearLayout precisionCard;
     private LtpoEngineService.StateListener stateListener;
+    private boolean usage;
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -41,8 +47,8 @@ public class SettingsActivity extends Ui {
         stats.setLineSpacing(dp(4), 1);
         session.addView(stats);
         gap(session, 10);
-        session.addView(label("ColorOS display service  ·  " +
-                (OplusRateBridge.isServiceReachable() ? "Available" : "Unavailable"), 14, palette.secondary, false));
+        displayService = label("ColorOS display service  ·  Checking…", 14, palette.secondary, false);
+        session.addView(displayService);
         gap(session, 8);
         inputMode = label("", 14, palette.secondary, false);
         session.addView(inputMode);
@@ -81,8 +87,10 @@ public class SettingsActivity extends Ui {
 
     @Override protected void onResume() {
         super.onResume();
-        Controller.refreshPermissions();
+        usage = Controller.usage(this);
         stateListener = Controller.addListener(this::update);
+        Controller.refreshPermissions();
+        refreshDisplayService();
         update();
     }
 
@@ -92,15 +100,56 @@ public class SettingsActivity extends Ui {
         super.onPause();
     }
 
+    @Override protected void onDestroy() {
+        probeExecutor.shutdownNow();
+        super.onDestroy();
+    }
+
+    private void refreshDisplayService() {
+        if (probeExecutor.isShutdown()) return;
+        try {
+            probeExecutor.execute(() -> {
+                boolean reachable = OplusRateBridge.isServiceReachable();
+                runOnUiThread(() -> {
+                    if (isDestroyed() || isFinishing()) return;
+                    String text = "ColorOS display service  ·  " + (reachable ? "Available" : "Unavailable");
+                    if (!text.contentEquals(displayService.getText())) displayService.setText(text);
+                });
+            });
+        } catch (RejectedExecutionException ignored) {}
+    }
+
+    private String sessionSummary() {
+        LtpoEngineService service = LtpoEngineService.getInstance();
+        if (service == null) return "No active session";
+        String pkg = service.getCurrentPkg();
+        String fg = (pkg != null && !pkg.isEmpty())
+                ? pkg
+                : (usage ? "Waiting…" : "Needs usage access");
+        String scope = Prefs.isAllApps(this)
+                ? "All apps"
+                : ("Selected only (" + Prefs.getArmedApps(this).size() + ")");
+        return service.getSwitchCount() + " requests  ·  " + service.getInteractionCount()
+                + " input estimates\nLast event  ·  " + service.getLastTrigger()
+                + "\n" + service.brightnessSummary()
+                + "\nScope  ·  " + scope
+                + "\nForeground  ·  " + fg;
+    }
+
+    private static void setIfChanged(TextView view, String text) {
+        if (!text.contentEquals(view.getText())) view.setText(text);
+    }
+
     private void update() {
         if (isDestroyed() || isFinishing()) return;
-        access.setText(Controller.usage(this) ? "Allowed" : "Optional");
-        state.setText(Controller.state(this));
-        stats.setText(Controller.session(this));
+        setIfChanged(access, usage ? "Allowed" : "Optional");
+        setIfChanged(state, Controller.state(this));
+        setIfChanged(stats, sessionSummary());
         boolean configured = PowerActivityProbe.isConfigured(this);
         boolean precision = PowerActivityProbe.isWorking(this);
-        inputMode.setText("Input detection  ·  " + (precision ? "Precision" : (configured ? "Precision (recovering)" : "ColorOS VRR")));
-        precisionCard.setVisibility(configured ? android.view.View.GONE : android.view.View.VISIBLE);
+        setIfChanged(inputMode, "Input detection  ·  " + (precision ? "Precision" : (configured ? "Precision (recovering)" : "ColorOS VRR")));
+        int visibility = configured ? android.view.View.GONE : android.view.View.VISIBLE;
+        if (precisionCard.getVisibility() != visibility) precisionCard.setVisibility(visibility);
     }
 
     private void addTile() {

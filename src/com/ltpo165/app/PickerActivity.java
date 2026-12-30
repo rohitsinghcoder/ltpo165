@@ -40,6 +40,7 @@ public class PickerActivity extends Ui {
     private AlertDialog clearDialog;
     private Set<String> chosen;
     private boolean exclusions, onlyChosen, loaded;
+    private volatile boolean tornDown;
     private TextView filter, empty, all, clear;
     private EditText search;
 
@@ -150,23 +151,25 @@ public class PickerActivity extends Ui {
     }
 
     private void load() {
-        PackageManager pm = getPackageManager();
+        if (tornDown || Thread.currentThread().isInterrupted()) return;
+        PackageManager pm = getApplicationContext().getPackageManager();
         List<Entry> result = new ArrayList<>();
         Set<String> seen = new HashSet<>();
         Intent launcher = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
         for (ResolveInfo r : pm.queryIntentActivities(launcher, 0)) {
-            if (Thread.currentThread().isInterrupted()) return;
+            if (tornDown || Thread.currentThread().isInterrupted()) return;
             ApplicationInfo app = r.activityInfo.applicationInfo;
             if (!seen.add(app.packageName)) continue;
             // The controller always allows its own test screen in selected-only mode.
             if (!exclusions && getPackageName().equals(app.packageName)) continue;
             if (!exclusions && (Prefs.isPaymentPackage(app.packageName) ||
-                    (Prefs.isSkipCamera(this) && Prefs.isCameraPackage(app.packageName)))) continue;
+                    (Prefs.isSkipCamera(getApplicationContext()) && Prefs.isCameraPackage(app.packageName)))) continue;
             result.add(new Entry(app, pm));
         }
+        if (tornDown || Thread.currentThread().isInterrupted()) return;
         result.sort(Comparator.comparing(a -> a.key));
         runOnUiThread(() -> {
-            if (isDestroyed()) return;
+            if (tornDown || isDestroyed() || isFinishing()) return;
             apps.addAll(result);
             loaded = true;
             refresh();
@@ -205,17 +208,23 @@ public class PickerActivity extends Ui {
             boundPackage = key;
             Drawable cached = icons.get(key);
             image.setImageDrawable(cached);
-            if (cached != null || worker.isShutdown()) return;
+            if (cached != null || tornDown || worker.isShutdown()) return;
             try {
                 worker.execute(() -> {
-                    if (!key.equals(boundPackage)) return;
-                    Drawable icon = null;
-                    try { icon = entry.info.loadIcon(getPackageManager()); } catch (Throwable ignored) {}
-                    if (icon == null) return;
-                    icons.put(key, icon);
+                    if (tornDown || Thread.currentThread().isInterrupted() || !key.equals(boundPackage)) return;
+                    Drawable icon = icons.get(key);
+                    if (icon == null) {
+                        try {
+                            icon = entry.info.loadIcon(getApplicationContext().getPackageManager());
+                        } catch (Throwable ignored) {}
+                        if (icon == null || tornDown || Thread.currentThread().isInterrupted()) return;
+                        icons.put(key, icon);
+                    }
                     final Drawable loadedIcon = icon;
                     runOnUiThread(() -> {
-                        if (!isDestroyed() && key.equals(boundPackage)) image.setImageDrawable(loadedIcon);
+                        if (!tornDown && !isDestroyed() && !isFinishing() && key.equals(boundPackage)) {
+                            image.setImageDrawable(loadedIcon);
+                        }
                     });
                 });
             } catch (java.util.concurrent.RejectedExecutionException ignored) {}
@@ -247,6 +256,7 @@ public class PickerActivity extends Ui {
     }
 
     @Override protected void onDestroy() {
+        tornDown = true;
         if (clearDialog != null) {
             clearDialog.dismiss();
             clearDialog = null;

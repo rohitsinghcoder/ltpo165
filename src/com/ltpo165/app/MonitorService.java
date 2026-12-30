@@ -23,6 +23,9 @@ import android.provider.Settings;
 import android.util.Log;
 import android.widget.Toast;
 
+import java.util.concurrent.CopyOnWriteArraySet;
+import java.util.concurrent.atomic.AtomicBoolean;
+
 import static com.ltpo165.app.MonitorStats.*;
 
 /** Independent of the display engine so the same observer runs during stock periods. */
@@ -32,13 +35,21 @@ public final class MonitorService extends Service {
     private static final String CHANNEL = "ltpo_monitor";
     private static final int ID = 166;
     private static volatile MonitorService live;
-    private static Runnable listener;
+    private static final CopyOnWriteArraySet<Runnable> listeners = new CopyOnWriteArraySet<>();
+    private static volatile Runnable legacyListener;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final MonitorStats stats = new MonitorStats();
     private final Runnable checkpoint = () -> sample(null);
-    private Reading last;
+    private final AtomicBoolean boundaryPending = new AtomicBoolean();
+    private final Runnable boundarySample = () -> {
+        boundaryPending.set(false);
+        if (live == this) sample(null);
+    };
+    private volatile Reading last;
     private boolean registered;
+    private PowerManager powerManager;
+    private BatteryManager batteryManager;
     private BrightnessScale brightnessScale;
     private long appVersion;
     private int surface = EVERYDAY;
@@ -50,14 +61,15 @@ public final class MonitorService extends Service {
         if (kind != WARMUP && s.surface != WARMUP) return null;
         s.surface = kind;
         s.sample(null);
-        if (s.last == null || !s.last.unplugged || !s.last.interactive || s.last.charge <= 0
-                || s.last.mode == UNKNOWN) {
+        Reading current = s.last;
+        if (current == null || !current.unplugged || !current.interactive || current.charge <= 0
+                || current.mode == UNKNOWN) {
             s.surface = EVERYDAY;
             s.last = null;
             s.sample(null);
             return null;
         }
-        return s.last;
+        return current;
     }
 
     static void endSurface(Reading session, int renderHz, int modeHz, TrialSave trial) {
@@ -84,9 +96,30 @@ public final class MonitorService extends Service {
 
     static boolean wanted(Context c) { return Prefs.sp(c).getBoolean(OPT_IN, false); }
     static boolean recording() { return live != null; }
-    static boolean pluggedIn() { return live != null && live.last != null && !live.last.unplugged; }
-    static void listen(Runnable ui) { listener = ui; }
-    private static void notifyUi() { if (listener != null) listener.run(); }
+    static boolean pluggedIn() {
+        MonitorService s = live;
+        Reading current = s == null ? null : s.last;
+        return current != null && !current.unplugged;
+    }
+
+    static void addListener(Runnable ui) {
+        if (ui != null) listeners.add(ui);
+    }
+
+    static void removeListener(Runnable ui) {
+        if (ui != null) listeners.remove(ui);
+    }
+
+    static void listen(Runnable ui) {
+        Runnable prev = legacyListener;
+        if (prev != null) listeners.remove(prev);
+        legacyListener = ui;
+        if (ui != null) listeners.add(ui);
+    }
+
+    private static void notifyUi() {
+        for (Runnable ui : listeners) ui.run();
+    }
 
     static void enable(Context c) {
         Prefs.sp(c).edit().putBoolean(OPT_IN, true).apply();
@@ -109,7 +142,9 @@ public final class MonitorService extends Service {
 
     static void disable(Context c) {
         Prefs.sp(c).edit().putBoolean(OPT_IN, false).apply();
-        if (live != null) live.finishRecording();
+        MonitorService s = live;
+        if (s != null) s.finishRecording();
+        else notifyUi();
         c.stopService(new Intent(c, MonitorService.class));
     }
 
@@ -140,7 +175,10 @@ public final class MonitorService extends Service {
     }
 
     static void boundary() {
-        if (live != null) live.sample(null);
+        MonitorService s = live;
+        if (s != null && s.boundaryPending.compareAndSet(false, true)) {
+            s.main.post(s.boundarySample);
+        }
     }
 
     static int mode(Context c) {
@@ -151,12 +189,31 @@ public final class MonitorService extends Service {
     }
 
     static String status(Context c) {
-        if (!recording()) return wanted(c) ? "Paused" : "Off";
-        if (live.last == null) return "Reading unavailable";
-        if (live.last.mode == UNKNOWN) return "Waiting for controller";
-        if (!live.last.unplugged) return "Plugged in";
-        if (live.last.charge <= 0) return "Counter unavailable";
-        return live.last.mode == STOCK ? "Stock" : live.last.mode + " Hz";
+        MonitorService s = live;
+        if (s == null) return wanted(c) ? "Paused" : "Off";
+        Reading current = s.last;
+        if (current == null) return "Reading unavailable";
+        if (current.mode == UNKNOWN) return "Waiting for controller";
+        if (!current.unplugged) return "Plugged in";
+        if (current.charge <= 0) return "Counter unavailable";
+        return current.mode == STOCK ? "Stock" : current.mode + " Hz";
+    }
+
+    private PowerManager power() {
+        if (powerManager == null) powerManager = getSystemService(PowerManager.class);
+        return powerManager;
+    }
+
+    private BatteryManager battery() {
+        if (batteryManager == null) batteryManager = getSystemService(BatteryManager.class);
+        return batteryManager;
+    }
+
+    private static int nightMode(Configuration config) {
+        int night = config.uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        if (night == Configuration.UI_MODE_NIGHT_YES) return 1;
+        if (night == Configuration.UI_MODE_NIGHT_NO) return 0;
+        return -1;
     }
 
     private Notification notification() {
@@ -178,20 +235,40 @@ public final class MonitorService extends Service {
                 .build();
     }
 
+    private void promoteForeground() {
+        Notification n = notification();
+        if (Build.VERSION.SDK_INT >= 34) startForeground(ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+        else startForeground(ID, n);
+    }
+
+    private void satisfyForegroundContractBeforeStop() {
+        if (live != this) {
+            try {
+                promoteForeground();
+                stopForeground(STOP_FOREGROUND_REMOVE);
+            } catch (RuntimeException e) {
+                Log.w("LTPO165", "Monitor early stop foreground sync failed", e);
+            }
+        }
+    }
+
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && STOP.equals(intent.getAction())) {
+            satisfyForegroundContractBeforeStop();
             disable(this);
+            stopSelf();
             return START_NOT_STICKY;
         }
         if (!wanted(this)) {
+            satisfyForegroundContractBeforeStop();
             stopSelf();
             return START_NOT_STICKY;
         }
         if (live == this) return START_STICKY;
         try {
-            Notification n = notification();
-            if (Build.VERSION.SDK_INT >= 34) startForeground(ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
-            else startForeground(ID, n);
+            promoteForeground();
+            power();
+            battery();
             IntentFilter f = new IntentFilter();
             f.addAction(Intent.ACTION_SCREEN_ON);
             f.addAction(Intent.ACTION_SCREEN_OFF);
@@ -205,14 +282,17 @@ public final class MonitorService extends Service {
             try {
                 appVersion = getPackageManager().getPackageInfo(getPackageName(), 0).getLongVersionCode();
             } catch (android.content.pm.PackageManager.NameNotFoundException | RuntimeException ignored) {}
-            live = this;
             LtpoEngineService engine = LtpoEngineService.getInstance();
             if (engine != null && engine.isHolding()) stats.hold(SystemClock.elapsedRealtime());
+            live = this;
+            engine = LtpoEngineService.getInstance();
+            if (engine == null || !engine.isHolding()) stats.release(SystemClock.elapsedRealtime(), false);
             sample(null);
             return START_STICKY;
         } catch (RuntimeException e) {
             Log.w("LTPO165", "Monitor unavailable", e);
-            disable(this);
+            cleanupWithoutOptOut();
+            stopSelf();
             notifyUi();
             return START_NOT_STICKY;
         }
@@ -221,14 +301,24 @@ public final class MonitorService extends Service {
     private Reading read(String action) {
         Reading r = new Reading();
         long epoch = LtpoEngineService.releaseEpoch();
-        PowerManager power = getSystemService(PowerManager.class);
-        BatteryManager battery = getSystemService(BatteryManager.class);
+        PowerManager power = power();
+        BatteryManager battery = battery();
+        if (power == null || battery == null) {
+            throw new IllegalStateException("System services unavailable");
+        }
         Intent info = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
         r.charge = battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER);
         r.unplugged = Intent.ACTION_POWER_DISCONNECTED.equals(action)
                 || (info != null && info.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1) == 0
+                && info.getIntExtra(BatteryManager.EXTRA_STATUS, -1) != BatteryManager.BATTERY_STATUS_CHARGING
                 && !Intent.ACTION_POWER_CONNECTED.equals(action));
-        r.level = battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
+        int level = -1;
+        if (info != null) {
+            int rawLevel = info.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+            int scale = info.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
+            if (rawLevel >= 0 && scale > 0) level = Math.round(rawLevel * 100f / scale);
+        }
+        r.level = level >= 0 ? level : battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
         r.temperature = info == null ? Integer.MIN_VALUE :
                 info.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Integer.MIN_VALUE);
         r.interactive = power.isInteractive();
@@ -243,9 +333,7 @@ public final class MonitorService extends Service {
             r.autoBrightness = Settings.System.getInt(getContentResolver(),
                     Settings.System.SCREEN_BRIGHTNESS_MODE, -1);
         } catch (RuntimeException ignored) {}
-        int night = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
-        if (night == Configuration.UI_MODE_NIGHT_YES) r.night = 1;
-        if (night == Configuration.UI_MODE_NIGHT_NO) r.night = 0;
+        r.night = nightMode(getResources().getConfiguration());
         r.appVersion = appVersion;
         r.allApps = Prefs.isAllApps(this);
         r.holdGames = Prefs.isNeverParkGames(this);
@@ -278,47 +366,78 @@ public final class MonitorService extends Service {
         try {
             Reading next = read(action);
             Totals t = stats.close(next.elapsed);
-            if (last != null && !Intent.ACTION_POWER_DISCONNECTED.equals(action)) {
+            Reading prev = last;
+            if (prev != null && !Intent.ACTION_POWER_DISCONNECTED.equals(action)) {
                 // Only a deliberate endSurface can close a test. Any other boundary
                 // invalidates the trial, even if it arrives close to the deadline.
-                if (last.surface == EVERYDAY || trial != null)
-                    MonitorStore.get(this).write(last, next, t, trial);
+                if (prev.surface == EVERYDAY || trial != null)
+                    MonitorStore.get(this).write(prev, next, t, trial);
             }
             last = next;
             if (next.interactive && next.unplugged) main.postDelayed(checkpoint, CHECKPOINT);
         } catch (RuntimeException e) {
             last = null;
+            surface = EVERYDAY;
+            stats.close(SystemClock.elapsedRealtime());
             Log.w("LTPO165", "Missing battery boundary", e);
             if (trial != null) trial.complete(false);
-            if (getSystemService(PowerManager.class).isInteractive()) main.postDelayed(checkpoint, CHECKPOINT);
+            try {
+                PowerManager power = power();
+                if (power != null && power.isInteractive()) main.postDelayed(checkpoint, CHECKPOINT);
+            } catch (RuntimeException ignored) {}
         }
         notifyUi();
     }
 
+    private void unregisterReceiverSafely() {
+        if (!registered) return;
+        registered = false;
+        try {
+            unregisterReceiver(receiver);
+        } catch (IllegalArgumentException ignored) {}
+    }
+
+    private void cleanupWithoutOptOut() {
+        main.removeCallbacks(checkpoint);
+        main.removeCallbacks(boundarySample);
+        boundaryPending.set(false);
+        if (live == this) live = null;
+        last = null;
+        surface = EVERYDAY;
+        unregisterReceiverSafely();
+        try {
+            stopForeground(STOP_FOREGROUND_REMOVE);
+        } catch (RuntimeException ignored) {}
+    }
+
     private void finishRecording() {
         if (live != this) return;
+        main.removeCallbacks(boundarySample);
+        boundaryPending.set(false);
         sample(null);
         main.removeCallbacks(checkpoint);
         live = null;
         last = null;
-        if (registered) {
-            unregisterReceiver(receiver);
-            registered = false;
-        }
+        surface = EVERYDAY;
+        unregisterReceiverSafely();
         stopForeground(STOP_FOREGROUND_REMOVE);
         notifyUi();
     }
 
     @Override public void onConfigurationChanged(Configuration config) {
         super.onConfigurationChanged(config);
-        if (live == this && last != null && last.interactive) {
-            int night = config.uiMode & Configuration.UI_MODE_NIGHT_MASK;
-            if ((night == Configuration.UI_MODE_NIGHT_YES ? 1 : 0) != last.night) sample(null);
+        Reading current = last;
+        if (live == this && current != null && current.interactive) {
+            if (nightMode(config) != current.night) sample(null);
         }
     }
 
     @Override public void onDestroy() {
         finishRecording();
+        main.removeCallbacks(checkpoint);
+        main.removeCallbacks(boundarySample);
+        boundaryPending.set(false);
+        unregisterReceiverSafely();
         super.onDestroy();
     }
 
